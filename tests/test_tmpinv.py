@@ -11,6 +11,7 @@ import os
 import sys
 import traceback
 import warnings
+from   fractions      import Fraction
 from   functools      import wraps
 from   pathlib        import Path
 import numpy          as np
@@ -18,9 +19,9 @@ from   scipy.optimize import lsq_linear
 
 ROOT      = Path(__file__).resolve().parents[1]
 INSTALLED = os.environ.get("TMPINV_TEST_INSTALLED") == "1"
-if os.environ.get("CLSP_SRC"):                       # pyclsp source tree
+if os.environ.get("CLSP_SRC"):                         # pyclsp source tree
     sys.path.insert(0, os.environ["CLSP_SRC"])
-if not INSTALLED:                                    # test the repo copy
+if not INSTALLED:                                      # test the repo copy
     sys.path.insert(0, str(ROOT))
 import clsp                                          # noqa: E402
 import clsp.solver                                   # noqa: E402
@@ -30,13 +31,13 @@ from   clsp.errors    import CLSPError               # noqa: E402
 from   tmpinv         import tmpinv as tmp           # noqa: E402
 from   tmpinv.tmpinv  import TMPinvInputError        # noqa: E402
 
-TOL      = 1e-8                                      # numerical tolerance
-X_AP     = np.array([[.50, .25, .25],                # known AP case
+TOL      = 1e-8                                        # numerical tolerance
+X_AP     = np.array([[.50, .25, .25],                  # known AP case
                      [.25, 4.75, 5.0],
                      [.25, 5.0, 4.75]])
-B_ROW    = X_AP.sum(1)                               # [1, 10, 10]
-B_COL    = X_AP.sum(0)                               # [1, 10, 10]
-X_AP_NN  = np.array([[0.0, .50, .50],                # min-norm, x ≥ 0
+B_ROW    = X_AP.sum(1)                                 # [1, 10, 10]
+B_COL    = X_AP.sum(0)                                 # [1, 10, 10]
+X_AP_NN  = np.array([[0.0, .50, .50],                  # min-norm, x ≥ 0
                      [.50, 4.75, 4.75],
                      [.50, 4.75, 4.75]])
 
@@ -52,7 +53,7 @@ def _min_norm(A, b):
 
 def _bounded_ls(A, b, lb, ub):
     """Bounded least squares (scipy BVLS): z and ‖b - Az‖."""
-    eq     = lb == ub                                # BVLS needs lb < ub
+    eq     = lb == ub                                  # BVLS needs lb < ub
     z      = np.where(eq, lb, 0.0)
     res    = lsq_linear(A[:, ~eq], b - A[:, eq] @ lb[eq],
                         bounds=(lb[~eq], ub[~eq]), method="bvls",
@@ -127,7 +128,7 @@ def test_full_unbounded_min_norm():
     assert res.full and isinstance(res.model, CLSP)
     assert res.x.shape == (3, 3) and not res.replaced.any()
     assert _close(res.x, _min_norm(A, np.r_[B_ROW, B_COL]))
-    assert abs(res.x[0, 0] + 5 / 3) < TOL            # negative cell
+    assert abs(res.x[0, 0] + 5 / 3) < TOL              # negative cell
     assert _close(res.x.sum(1), B_ROW) and _close(res.x.sum(0), B_COL)
     assert res.model.status["step1"] == "converged"
     assert res.model.status["rho"]   == "pinv"
@@ -135,7 +136,7 @@ def test_full_unbounded_min_norm():
 def test_full_nonnegative_exact():
     res = tmp(b_row=B_ROW, b_col=B_COL, bounds=(0, None))
     assert _close(res.x, X_AP_NN)
-    assert np.min(res.x) >= 0.0                      # exact, no tolerance
+    assert np.min(res.x) >= 0.0                        # exact, no tolerance
     assert _close(res.x.sum(1), B_ROW) and _close(res.x.sum(0), B_COL)
     assert _converged(res.model) and res.model.status["rho"] == "bvls"
     assert list(np.flatnonzero(res.model.fixed)) == [0]
@@ -146,7 +147,7 @@ def test_full_nonnegative_random_tables():
         X   = _table(seed, 6, 7)
         res = tmp(b_row=X.sum(1), b_col=X.sum(0), bounds=(0, None))
         assert np.min(res.x) >= 0.0 and _converged(res.model)
-        assert _close(res.x.sum(1), X.sum(1), 1e-7)  # feasible: totals
+        assert _close(res.x.sum(1), X.sum(1), 1e-7)    # feasible: totals
         assert _close(res.x.sum(0), X.sum(0), 1e-7)
         assert res.model.residual < 1e-7
 
@@ -157,7 +158,7 @@ def test_upper_bounds_feasible_and_infeasible():
     assert np.min(res.x) >= 0.0 and np.max(res.x) <= hi
     assert _close(res.x.sum(1), X.sum(1), 1e-7)
     res   = tmp(b_row=B_ROW, b_col=B_COL,
-                bounds=(0, 4.6))                     # infeasible
+                bounds=(0, 4.6))                       # infeasible
     lb    = np.zeros(9)
     ub    = np.full(9, 4.6)
     _, r  = _bounded_ls(_ap_matrix(3, 3), np.r_[B_ROW, B_COL], lb, ub)
@@ -167,8 +168,8 @@ def test_upper_bounds_feasible_and_infeasible():
 
 def test_per_cell_bounds():
     X     = _table(12, 4, 5)
-    lohi  = [(0, v + 0.1) for v in X.ravel()]        # active upper bounds
-    lohi[3] = (X.ravel()[3], X.ravel()[3])           # a fixed cell
+    lohi  = [(0, v + 0.1) for v in X.ravel()]          # active upper bounds
+    lohi[3] = (X.ravel()[3], X.ravel()[3])             # a fixed cell
     res   = tmp(b_row=X.sum(1), b_col=X.sum(0), bounds=lohi)
     lb    = np.array([l for l, _ in lohi])
     ub    = np.array([h for _, h in lohi])
@@ -183,7 +184,7 @@ def test_bvls_equivalence_canonical_system():
         idx   = rng.choice(m * p, size=3, replace=False)
         M     = np.eye(m * p)[idx]
         b_row = rng.uniform(1, 4, m)
-        b_col = rng.uniform(1, 4, p)                 # inconsistent totals
+        b_col = rng.uniform(1, 4, p)                   # inconsistent totals
         b_val = rng.normal(size=3)
         lb    = np.where(rng.random(m * p) < 0.8, rng.uniform(-1, 0, m * p),
                          -np.inf)
@@ -199,9 +200,9 @@ def test_bvls_equivalence_canonical_system():
                       bounds=lohi, final=final)
             x   = res.x.ravel()
             assert np.all(x >= lb) and np.all(x <= ub)
-            assert _close(res.model.A, A, 0.0)       # canonical system
+            assert _close(res.model.A, A, 0.0)         # canonical system
             assert abs(np.linalg.norm(b - A @ x) - r) < 1e-8, seed
-            assert _close(A @ x, A @ z, 1e-6), seed  # unique fitted vector
+            assert _close(A @ x, A @ z, 1e-6), seed    # unique fitted vector
             if final:
                 assert abs(res.model.rho - r) < 1e-8 and _converged(res.model)
 
@@ -235,19 +236,19 @@ def test_symmetric():
 
 def test_zero_diagonal_soft_and_exact():
     kw    = dict(b_row=[10, 1, 1], b_col=[10, 1, 1], bounds=(0, None))
-    soft  = tmp(zero_diagonal=True,    **kw)         # soft rows x_kk = 0
-    exact = tmp(zero_diagonal="exact", **kw)         # bounds lo = hi = 0
-    assert abs(soft.x[0, 0] - 3.2) < 1e-7            # traded off
+    soft  = tmp(zero_diagonal=True,    **kw)           # soft rows x_kk = 0
+    exact = tmp(zero_diagonal="exact", **kw)           # bounds lo = hi = 0
+    assert abs(soft.x[0, 0] - 3.2) < 1e-7              # traded off
     assert soft.model.A.shape[0] == 6 + 3
     assert np.all(np.diag(exact.x) == 0.0) and np.min(exact.x) >= 0.0
-    assert exact.model.A.shape[0] == 6               # no model rows
+    assert exact.model.A.shape[0] == 6                 # no model rows
     assert _close(exact.x, [[0, 11 / 3, 11 / 3], [11 / 3, 0, 0],
                             [11 / 3, 0, 0]], 1e-7)
     X     = _table(32, 4, 4) * (1 - np.eye(4))
     res   = tmp(b_row=X.sum(1), b_col=X.sum(0), bounds=(0, None),
                 zero_diagonal="exact")
     assert np.all(np.diag(res.x) == 0.0)
-    assert _close(res.x.sum(1), X.sum(1), 1e-7)      # feasible: totals
+    assert _close(res.x.sum(1), X.sum(1), 1e-7)        # feasible: totals
     _raises(lambda: tmp(zero_diagonal="exact", **(kw | dict(bounds=(1, 2)))),
             text="admit 0")
     _raises(lambda: tmp(zero_diagonal="hard", **kw), text="zero_diagonal")
@@ -289,14 +290,14 @@ def test_grouped_totals():
     assert _close(res.x.reshape(2, 12).sum(1), X.reshape(2, 12).sum(1),
                   1e-7)
     S   = np.zeros((5, 1))
-    S[0, 0] = 1.0                                    # rows m/i + p/j = 5
+    S[0, 0] = 1.0                                      # rows m/i + p/j = 5
     res = tmp(b_row=X.reshape(2, 12).sum(1),
               b_col=X.reshape(4, 3, 2).sum(axis=(0, 2)), i=2, j=2, S=S)
     assert res.model.slack_sign and res.model.A.shape == (5, 25)
 
 def test_S_and_slack_sign():
     S   = np.zeros((6, 1))
-    S[0, 0] = 1.0                                    # row 1 ≤ 2
+    S[0, 0] = 1.0                                      # row 1 ≤ 2
     kw  = dict(b_row=[2, 10, 10], b_col=[1, 10, 10], bounds=(0, None), S=S)
     res = tmp(**kw)
     assert res.model.slack_sign and np.min(res.model.y) >= 0.0
@@ -329,19 +330,28 @@ def test_reduced_shapes_and_sweeps():
         for c0 in range(0, 11, 6):
             blk  = res.x[r0:r0 + 6, c0:c0 + 6]
             rest = res.x.copy()
-            rest[r0:r0 + 6, c0:c0 + 6] = 0.0         # other blocks
+            rest[r0:r0 + 6, c0:c0 + 6] = 0.0           # other blocks
             n    = blk.shape[0]
-            assert _close(blk, res.model[k].x, 0.0)  # last sweep
-            assert _close(res.model[k].b[:n, 0],     # remaining totals
+            assert _close(blk, res.model[k].x, 0.0)    # last sweep
+            assert _close(res.model[k].b[:n, 0],       # remaining totals
                           (X.sum(1) - rest.sum(1))[r0:r0 + 6], 1e-6)
             assert _close(res.model[k].b[n:, 0],
                           (X.sum(0) - rest.sum(0))[c0:c0 + 6], 1e-6)
-            assert res.model[k].A.shape[1] == (      # no slacks
+            assert res.model[k].A.shape[1] == (        # no slacks
                    blk.size)
             k   += 1
     assert isinstance(res.summary(i=0), dict)
     _raises(lambda: res.summary(), text="block")
-    _raises(lambda: res.summary(i=6), text="0..")
+    # not "0..6-1"
+    _raises(lambda: res.summary(i=6), text="0..5 for")
+    # TypeError, etc.
+    for i in (True, "0", np.nan, np.inf, [0], 1j, lambda: 0,
+              Fraction(10 ** 400, 1), Fraction(1, 2), 10 ** 400):
+        _raises(lambda: res.summary(i=i), text="i must be in 0..5")
+    assert isinstance(res.summary(i=Fraction(2, 1)), dict)
+    for d in ("no", np.nan, None, np.array([True, False])):
+        _raises(lambda: res.summary(i=0, display=d), text="display must be")
+    assert isinstance(res.summary(i=np.float64(5.0), display=0), dict)
 
 @_bvls_fallback_ok
 def test_reduced_converges_to_full():
@@ -351,22 +361,22 @@ def test_reduced_converges_to_full():
                 b_val=X.ravel()[idx])
     full = tmp(bounds=(0, None), zero_diagonal="exact", **kw)
     res  = tmp(bounds=(0, None), zero_diagonal="exact", reduced=(13, 13),
-               **kw)                                 # one block = full
+               **kw)                                   # one block = full
     assert len(res.model) == 1 and res.sweeps <= 2
     assert _close(res.x, full.x, 1e-10)
-    for reduced in ((7, 7), (4, 5)):                 # 2 × 2, 4 × 3 blocks
+    for reduced in ((7, 7), (4, 5)):                   # 2 × 2, 4 × 3 blocks
         res = tmp(bounds=(0, None), zero_diagonal="exact", reduced=reduced,
                   **kw)
         assert np.min(res.x) >= 0.0 and np.all(np.diag(res.x) == 0.0)
         assert 1 < res.sweeps < 100
-        assert _close(res.x.sum(1) / X.sum(1),       # totals
+        assert _close(res.x.sum(1) / X.sum(1),         # totals
                       1.0, 1e-7)
         assert _close(res.x.sum(0) / X.sum(0), 1.0, 1e-7)
-        assert _ls_residual(res.x, **kw) < 1e-6      # full: ≈ 0
+        assert _ls_residual(res.x, **kw) < 1e-6        # full: ≈ 0
     X    = np.random.default_rng(52).normal(size=(9, 8))
     kw   = dict(b_row=X.sum(1),
-                b_col=X.sum(0) + 0.1)                # inconsistent
-    res  = tmp(reduced=(4, 4), **kw)                 # min-norm start
+                b_col=X.sum(0) + 0.1)                  # inconsistent
+    res  = tmp(reduced=(4, 4), **kw)                   # min-norm start
     assert res.sweeps == 1 and _close(res.x, tmp(**kw).x, 1e-10)
     idx  = [3, 17, 40, 41, 66]
     kw  |= dict(M=np.eye(72)[idx], b_val=X.ravel()[idx] + 0.2)
@@ -402,16 +412,17 @@ def test_reduced_known_values_and_per_cell_bounds():
     full  = tmp(bounds=lohi, **kw)
     res   = tmp(bounds=lohi, reduced=(6, 6), **kw)
     assert np.min(res.x) >= 0.0 and np.max(res.x) <= 1.5
-    assert abs(_ls_residual(res.x, **kw) -           # traded off as in
-               _ls_residual(full.x, **kw)) < 1e-6    # the full model
+    # traded off as in the full model
+    assert abs(_ls_residual(res.x, **kw) -
+               _ls_residual(full.x, **kw)) < 1e-6
     assert [v.A.shape[0] - 10 for v in res.model] == [
         int(np.sum((idx // 10 // 5 == r) & (idx % 10 // 5 == c)))
-        for r in range(2) for c in range(2)]         # M rows per block
+        for r in range(2) for c in range(2)]           # M rows per block
     kw    = dict(b_row=X.sum(1), b_col=X.sum(0), bounds=(0, None),
                  reduced=(6, 6))
     res   = tmp(zero_diagonal="exact", **kw)
     assert np.all(np.diag(res.x) == 0.0)
-    res   = tmp(zero_diagonal=True, **kw)            # soft, as M rows
+    res   = tmp(zero_diagonal=True, **kw)              # soft, as M rows
     assert [v.A.shape[0] for v in res.model] == [15, 10, 10, 15]
 
 def test_reduced_symmetric():
@@ -419,7 +430,7 @@ def test_reduced_symmetric():
     X     = (X + X.T) / 2
     kw    = dict(b_row=X.sum(1), b_col=X.sum(0), bounds=(0, None),
                  zero_diagonal="exact", symmetric=True)
-    res   = tmp(reduced=(5, 5), **kw)                # after the sweeps
+    res   = tmp(reduced=(5, 5), **kw)                  # after the sweeps
     assert _close(res.x, res.x.T, 0.0) and np.min(res.x) >= 0.0
     assert _close(res.x.sum(1), X.sum(1), 1e-7) and res.sweeps > 1
     assert np.all(np.diag(res.x) == 0.0) and not res.replaced.any()
@@ -439,7 +450,7 @@ def test_reduced_input_errors():
 
 # 4. Inconsistent totals, Step 2 and the passed options
 def test_inconsistent_totals():
-    b_row, b_col = [1, 10, 10], [1, 10, 11]          # 21 vs 22
+    b_row, b_col = [1, 10, 10], [1, 10, 11]            # 21 vs 22
     A            = _ap_matrix(3, 3)
     b            = np.r_[b_row, b_col]
     res          = tmp(b_row=b_row, b_col=b_col)
@@ -451,8 +462,8 @@ def test_inconsistent_totals():
     assert abs(res.model.residual - res.model.rho) < 1e-7
     assert res.model.status["step1"] == "converged"
     assert res.model.status["final"] == "optimal" and np.min(res.x) >= 0.0
-    assert not _close(res.x.sum(0), b_col, 1e-3)     # soft totals
-    for alpha in (0.0, 0.5):                         # equal residual
+    assert not _close(res.x.sum(0), b_col, 1e-3)       # soft totals
+    for alpha in (0.0, 0.5):                           # equal residual
         fit = tmp(b_row=b_row, b_col=b_col, bounds=(0, None), alpha=alpha)
         assert abs(fit.model.residual - r) < 1e-6 and _converged(fit.model)
 
@@ -461,9 +472,10 @@ def test_alpha_validation():
     _raises(lambda: tmp(alpha=[0.0, 1.0], **kw), CLSPError, "single value")
     _raises(lambda: tmp(alpha=(0.0, 1.0), reduced=(3, 3), **kw), CLSPError)
     _raises(lambda: tmp(alpha=1.5, **kw), CLSPError, "single value")
-    assert tmp(**kw).model.alpha == 1.0              # None means 1
+    assert tmp(**kw).model.alpha == 1.0                # None means 1
     res = tmp(alpha=0.0, **kw)
-    assert res.model.alpha == 0.0 and res.model.status["solver"] == "ECOS"
+    assert (res.model.alpha == 0.0 and
+            res.model.status["solver"] == "CLARABEL")
     res = tmp(alpha=0.5, reduced=(3, 3), **kw)
     assert all(v.alpha == 0.5 for v in res.model)
 
@@ -508,7 +520,7 @@ def test_replace_value_not_converged():
     res  = _patched(clsp.solver, "_bvls", fail, lambda: tmp(**kw))
     assert res.model.status["step1"] == "not converged: test"
     assert np.all(np.isnan(res.x)) and res.replaced.all()
-    assert np.all(np.isfinite(res.model.x))          # model kept intact
+    assert np.all(np.isfinite(res.model.x))            # model kept intact
     res  = _patched(clsp.solver, "_bvls", fail,
                     lambda: tmp(replace_value=None, **kw))
     assert not res.replaced.any() and np.min(res.x) >= 0.0
@@ -524,26 +536,171 @@ def test_replace_value_not_converged():
                        lambda: tmp(b_row=X.sum(1), b_col=X.sum(0),
                                    bounds=(0, None), reduced=(5, 5)))
     mask  = np.zeros((8, 8), dtype=bool)
-    mask[:4, 4:] = True                              # second block only
-    assert len(calls) == 4 * res.sweeps              # one Step 1 per block
+    mask[:4, 4:] = True                                # second block only
+    assert len(calls) == 4 * res.sweeps                # one Step 1 per block
     assert np.array_equal(res.replaced, mask)
     assert np.all(np.isnan(res.x[mask])) and np.all(res.x[~mask] >= 0.0)
 
 def test_replace_value_symmetric_asymmetric_bounds():
     X       = np.array([[0.0, 2.0, 1.0], [2.0, 0.0, 3.0], [1.0, 3.0, 0.0]])
     lohi    = [(0, None)] * 9
-    lohi[1] = (0, 0.1)                               # x_12 ≤ 0.1 only
+    lohi[1] = (0, 0.1)                                 # x_12 ≤ 0.1 only
     res     = tmp(b_row=X.sum(1), b_col=X.sum(0), bounds=lohi,
                   symmetric=True)
     mask    = np.zeros((3, 3), dtype=bool)
     mask[0, 1] = mask[1, 0] = True
     assert np.array_equal(res.replaced, mask)
     assert np.all(np.isnan(res.x[mask])) and np.all(res.x[~mask] >= 0.0)
-    assert res.model.x[0, 1] <= 0.1                  # the CLSP fit
+    assert res.model.x[0, 1] <= 0.1                    # the CLSP fit
     res     = tmp(b_row=X.sum(1), b_col=X.sum(0), bounds=lohi,
                   symmetric=True, replace_value=None)
     assert not res.replaced.any() and res.x[0, 1] > 0.1
     assert _close(res.x, res.x.T, 0.0)
+
+def test_whole_numbers_and_zero_diagonal():
+    # i and j must be positive whole numbers; zero_diagonal is True, False
+    # (a number) or "exact"; the block index of summarize() is whole
+    kw = dict(b_row=[2.0, 2.0], b_col=[2.0, 2.0])
+    for v in (1.9, 0, -1, np.nan, np.inf, True, "1", [1]):
+        _raises(lambda: tmp(i=v, **kw), text="i must be a positive whole")
+        _raises(lambda: tmp(j=v, **kw), text="j must be a positive whole")
+    assert tmp(i=1.0, **kw).x.shape == (2, 2)
+    for zd in (None, np.nan, [1], "yes"):
+        _raises(lambda: tmp(zero_diagonal=zd, **kw), text="zero_diagonal")
+    assert _close(tmp(zero_diagonal=1, **kw).x,
+                  tmp(zero_diagonal=True, **kw).x, 0.0)
+    res = tmp(b_row=np.ones(8), b_col=np.ones(8), reduced=(5, 5))
+    _raises(lambda: res.summarize(i=1.5), text="i must be in")
+    assert isinstance(res.summarize(i=1), dict)
+
+def test_empty_bounds():
+    # empty bounds raised a numpy broadcasting error (an IndexError with
+    # zero_diagonal="exact")
+    kw = dict(b_row=[2.0, 2.0], b_col=[2.0, 2.0])
+    for bd in ([], (), np.empty((0, 2))):
+        _raises(lambda: tmp(bounds=bd, **kw), text="Bounds length 0")
+        _raises(lambda: tmp(bounds=bd, zero_diagonal="exact", **kw),
+                text="Bounds length 0")
+
+def test_malformed_inputs():
+    # non-numeric inputs raised numpy's ValueError or TypeError
+    kw = dict(b_row=[2.0, 2.0], b_col=[2.0, 2.0])
+    _raises(lambda: tmp(b_row="ab", b_col=[1, 1]), text="b_row must be a "
+                                                       "numeric array")
+    _raises(lambda: tmp(M=np.eye(4)[:1], b_val="a", **kw),
+            text="b_val must be a numeric array")
+    _raises(lambda: tmp(replace_value="x", **kw),
+            text="replace_value must be None or a number")
+    for red in ("ab", (5.5, 5), (5,), 5):
+        _raises(lambda: tmp(b_row=np.ones(8), b_col=np.ones(8), reduced=red),
+                text="reduced must be a pair")
+    res = tmp(b_row=np.ones(8), b_col=np.ones(8), reduced=(5.0, 5.0))
+    assert res.x.shape == (8, 8)                       # whole floats accepted
+    for v in (3.0, float("inf")):                      # len() of a float
+        _raises(lambda: tmp(b_row=v, b_col=[1, 2]),
+                text="Minimum length for b_row and b_col is 2")
+    # symmetric="no" was truthy (a symmetric table; rtmpinv: none), a
+    # scalar S raised an IndexError and complex totals were made real
+    _raises(lambda: tmp(b_row=[1, 3], b_col=[3, 1], symmetric="no"),
+            text="symmetric must be True or False")
+    _raises(lambda: tmp(b_row=[1, 2], b_col=[1, 2], S=0),
+            text="S must be a 2-D array")
+    _raises(lambda: tmp(b_row=[1j, 2], b_col=[1, 2]),
+            text="b_row must be real, not complex")
+    # OverflowError
+    _raises(lambda: tmp(b_row=[1, 1], b_col=[1, 1], replace_value=10 ** 400),
+            text="replace_value must be None or a number")
+    _raises(lambda: tmp(b_row=[1, 1], b_col=[1, 1], i=10 ** 400),
+            text="i must be a positive whole number")
+
+def test_totals_shape_groups_and_zero_diagonal():
+    # 3-D totals were flattened (np.zeros((2, 2, 2)) gave an 8 x 2 table),
+    # i = 1e300 raised numpy's OverflowError, and zero_diagonal = 10**400
+    # a TypeError in np.isnan (found in an external review)
+    for kw in (dict(b_row=np.zeros((2, 2, 2)), b_col=[0, 0]),
+               dict(b_row=[0, 0], b_col=np.zeros((2, 2, 2))),
+               dict(b_row=np.zeros((2, 2)), b_col=[0, 0])):
+        _raises(lambda: tmp(**kw), text="must be a vector (or a matrix of "
+                                        "one row or column)")
+    for kw in (dict(b_row=np.zeros((2, 1)), b_col=[0, 0]),
+               dict(b_row=np.zeros((1, 2)), b_col=np.zeros((2, 1)))):
+        assert tmp(**kw).x.shape == (2, 2)             # one row or column
+    for kw in (dict(i=1e300), dict(j=1e300), dict(i=2 ** 40, j=2 ** 40)):
+        _raises(lambda: tmp(b_row=[1, 2], b_col=[1, 2], **kw),
+                text="i and j are too large")
+    for zd in (10 ** 400, Fraction(10 ** 400, 1), np.nan, [1], "yes"):
+        _raises(lambda: tmp(b_row=[1, 2], b_col=[1, 2], zero_diagonal=zd),
+                text="zero_diagonal must be True, False or 'exact'")
+    res = tmp(b_row=[1, 2], b_col=[1, 2], zero_diagonal=np.True_)
+    assert res.model.A.shape[0] == 6                   # 4 totals, 2 x_kk = 0
+
+def test_tolerance_slack_masked_and_dates():
+    # tolerance=None raised a TypeError in the bound check (in the reduced
+    # model, "a" a ValueError), an S of shape (4, 0) numpy's ValueError of
+    # max(), a masked total used its hidden value, a date its days since
+    # 1970, and an array of solvers numpy's ValueError (found in an
+    # external review)
+    ref = tmp(b_row=[1, 2], b_col=[1, 2])
+    for kw in (dict(tolerance=None), dict(S=np.empty((4, 0)))):
+        res = tmp(b_row=[1, 2], b_col=[1, 2], **kw)
+        assert np.array_equal(res.x, ref.x), kw
+    kw  = dict(b_row=np.arange(1.0, 7.0), b_col=np.arange(1.0, 7.0),
+               reduced=(3, 3))
+    assert np.array_equal(tmp(tolerance=None, **kw).x, tmp(**kw).x)
+    for tol in ("a", np.array([1e-8, 1e-8]), -1.0):
+        _raises(lambda: tmp(tolerance=tol, **kw), CLSPError,
+                "tolerance must be a finite positive number")
+    _raises(lambda: tmp(b_row=np.ma.array([99.0, 2.0], mask=[1, 0]),
+                        b_col=[1, 2]),
+            text="b_row must not contain masked (missing) values")
+    d = np.array(["2026-01-01", "2026-01-02"], dtype="datetime64[D]")
+    _raises(lambda: tmp(b_row=d, b_col=d),
+            text="b_row must be numeric, not a date or time")
+    _raises(lambda: tmp(b_row=[1, 2], b_col=[1, 2],
+                        solver=np.array(["OSQP", "CLARABEL"])), CLSPError,
+            "solver must be None or the name of a CVXPY solver")
+
+def test_nested_masks_dates_and_conversion():
+    # a masked total or dates inside a list or an object array bypassed the
+    # check of the outer object (the hidden 99 was a total), and a failing
+    # __array__ raised its RuntimeError (found in an external review)
+    m = np.ma.array([99.0, 2.0], mask=[1, 0])
+    _raises(lambda: tmp(b_row=[m], b_col=[1, 2]),
+            text="b_row must not contain masked (missing) values")
+    d = np.datetime64("2026-01-01")
+    _raises(lambda: tmp(b_row=np.array([d, d], dtype=object),
+                        b_col=[1, 2]),
+            text="b_row must be numeric, not a date or time")
+    class Broken:
+        def __array__(self, *args, **kwargs):
+            raise RuntimeError("array conversion failed")
+    for kw in (dict(b_row=Broken(), b_col=[1, 2]),
+               dict(b_row=[1, 2], b_col=Broken())):
+        _raises(lambda: tmp(**kw), text="could not be converted")
+
+def test_cyclic_inputs_and_sweep_limit():
+    # a list or object array that contains itself was walked forever, and
+    # sweep_limit of the reduced model was converted with int(): 1.9, "3"
+    # and True gave a limit, a function, a list, nan and inf a TypeError,
+    # ValueError or OverflowError (found in an external review)
+    bad = [1.0]
+    bad.append(bad)
+    o   = np.empty(2, dtype=object)
+    o[0], o[1] = 1.0, o
+    for kw in (dict(b_row=bad, b_col=[1, 2]), dict(b_row=[1, 2], b_col=o)):
+        _raises(lambda: tmp(**kw), text="must not contain itself")
+    r   = [1.0]
+    res = tmp(b_row=[r, r], b_col=[1, 1])              # [r, r]: no cycle
+    assert _close(res.x.sum(axis=1), [1, 1])
+    kw  = dict(b_row=[1, 2, 3, 4], b_col=[1, 2, 3, 4], reduced=(3, 3))
+    for s in (lambda: 3, "3", "a", np.nan, np.inf, 1.9, 0, -1, [3], 3 + 0j,
+              True, None):
+        _raises(lambda: tmp(sweep_limit=s, **kw),
+                text="sweep_limit must be a positive whole number")
+    for s in (np.int64(5), 5.0, Fraction(5)):
+        assert tmp(sweep_limit=s, **kw).sweeps <= 5
+    assert tmp(b_row=[1, 2], b_col=[1, 2],
+               sweep_limit="ignored").full             # full model
 
 # Plain-script runner
 if __name__ == "__main__":
