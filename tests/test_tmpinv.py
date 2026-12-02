@@ -118,7 +118,7 @@ def test_imports_package_under_test():
     path = Path(tmpinv.__file__).resolve().parent
     assert (path != ROOT / "tmpinv") if INSTALLED else (path == ROOT /
                                                         "tmpinv")
-    assert tmpinv.__version__ == "5.0.0"
+    assert tmpinv.__version__ == "5.0.1"
     assert clsp.__version__.split(".")[0] == "5"
 
 # 1. Full model with known totals
@@ -701,6 +701,35 @@ def test_cyclic_inputs_and_sweep_limit():
         assert tmp(sweep_limit=s, **kw).sweeps <= 5
     assert tmp(b_row=[1, 2], b_col=[1, 2],
                sweep_limit="ignored").full             # full model
+
+# 5.0.1: r > 1 in the reduced model, units in the reduced model, M scalar
+_T4 = np.array([[7, 1, 4, 0], [1, 8, 2, 4], [0, 2, 9, 3], [3, 5, 1, 6]], float)
+_M4 = np.eye(16)[[0, 5, 10, 15]]
+
+def test_reduced_rejects_r_gt_1():
+    kw = dict(b_row=np.ones(4), b_col=np.ones(4), M=_M4, b_val=np.ones(4),
+              bounds=(0, None), reduced=(3, 3))
+    _raises(lambda: tmp(r=2, **kw), TMPinvInputError, "r > 1")
+    assert np.allclose(tmp(r=1, **kw).x, np.eye(4), atol=1e-6)
+    assert np.allclose(tmp(r=2, **{k: v for k, v in kw.items()
+                                   if k != "reduced"}).x, np.eye(4))
+
+def test_reduced_unit_invariant():
+    ref = None
+    for s in (1.0, 1e-4, 1e-9, 1e6):
+        res = tmp(b_row=_T4.sum(1) * s, b_col=_T4.sum(0) * s, M=_M4,
+                  b_val=np.diag(_T4) * s, bounds=(0, None), reduced=(3, 3))
+        assert np.all(np.isfinite(res.x))
+        if ref is None:
+            ref = res
+        assert res.sweeps == ref.sweeps, s
+        assert np.allclose(res.x / s, ref.x, rtol=1e-6, atol=1e-6), s
+
+def test_M_must_be_a_matrix():
+    _raises(lambda: tmp(b_row=[1, 2], b_col=[1, 2], M=1, b_val=[1]),
+            TMPinvInputError, "M must be a matrix")
+    _raises(lambda: tmp(b_row=[1, 2], b_col=[1, 2], M=np.zeros((1, 2, 2)),
+                        b_val=[1]), TMPinvInputError, "M must be a matrix")
 
 # Plain-script runner
 if __name__ == "__main__":
