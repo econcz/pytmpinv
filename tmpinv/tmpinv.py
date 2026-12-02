@@ -193,7 +193,8 @@ def TMPinvSolve(
     sweep_limit : int, default = 100
         Maximum number of block sweeps in the reduced model. The sweeps
         stop when the largest change of a cell is below `tolerance` (of
-        CLSP) times max(1, max |x|); otherwise, a RuntimeWarning is issued.
+        CLSP) times max |x| (`tolerance` for a zero table); otherwise, a
+        RuntimeWarning is issued.
         In the reduced model, it must be a positive whole number (else a
         TMPinvInputError); it is ignored in the full model.
 
@@ -217,6 +218,8 @@ def TMPinvSolve(
     their block (their mean is used only for the start). Arbitrary or
     non-diagonal model matrices cannot be mapped to reduced blocks.
     Grouped totals (i, j > 1) are not supported in the reduced model.
+    - With more than one block, only r=1 is supported in the reduced model
+    (a TMPinvInputError otherwise); with one block, it equals the full model.
     - `bounds` are sliced block-wise in the reduced model.
     """
     # (m), (p) Process the parameters, assert conformity, and get dimensions
@@ -252,6 +255,9 @@ def TMPinvSolve(
         M = _numeric(M, "M")
         if  M.ndim == 1:
             M = M.reshape(1, -1)
+        if  M.ndim != 2:                               # e.g. a scalar
+            raise TMPinvInputError(f"M must be a matrix (or a vector for one "
+                                   f"row), got {M.ndim} dimensions.")
         if  M.shape[1] != m * p:
             raise TMPinvInputError(f"M must have exactly {m * p} columns.")
     if  b_val is not None:
@@ -318,6 +324,21 @@ def TMPinvSolve(
         if  i != 1 or j != 1:
             raise TMPinvInputError("Grouped totals (i, j > 1) are not "
                                    "supported in the reduced model.")
+        # the residual-sign refinement (r > 1) builds the slacks of a block
+        # from the residuals of that block, which change between the block
+        # updates, so that the sweeps do not minimize a common objective (a
+        # 4×4 table with unit totals and a known unit diagonal, x ≥ 0, whose
+        # only solution is the identity, gave 0.625 on the diagonal with
+        # reduced=(3, 3), r=2 and every block 'optimal'); one block is the
+        # full model; an invalid r is left to CLSP (CLSPError)
+        r_ = kwargs.get("r", 1)
+        if  (isinstance(r_, numbers.Real) and
+                not isinstance(r_, (bool, np.bool_)) and _float(r_) and
+                r_ > 1 and (m > reduced[0] - 1 or p > reduced[1] - 1)):
+            raise TMPinvInputError("r > 1 (the residual-sign refinement) is "
+                                   "not supported in the reduced model with "
+                                   "more than one block; use r=1 or the "
+                                   "full model.")
         result   = TMPinvResult(False, [], np.empty((m, p), dtype=float))
         m_subset = reduced[0] - 1
         p_subset = reduced[1] - 1
@@ -421,7 +442,11 @@ def TMPinvSolve(
                 result.replaced[m_start:m_end, p_start:p_end] = (
                     tmp.status["step1"].startswith("not converged"))
             change = np.max(np.abs(x - x_prev))
-            if  change < tol * max(1.0, np.max(np.abs(x))):
+            # relative to the cells, without an absolute floor: with
+            # tol·max(1, max|x|), a table in units of 1e-9 stopped after one
+            # sweep (all changes < tol); an all-zero table stops at once
+            x_max  = np.max(np.abs(x))
+            if  change < tol * (x_max if x_max > 0.0 else 1.0):
                 break
         else:
             warnings.warn(f"Reduced model: the block sweeps did not converge "

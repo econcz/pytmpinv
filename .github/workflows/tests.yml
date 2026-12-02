@@ -1,8 +1,8 @@
 # This workflow builds the package and runs the tests against the installed
 # wheel on every push and pull request
 
-# NOTE: the dependency pyclsp>=5.0.0 is installed from PyPI, so these jobs
-# require pyclsp 5.0.0 to be published on PyPI.
+# NOTE: the dependency pyclsp>=5.0.1 is installed from PyPI, so these jobs
+# require pyclsp 5.0.1 to be published on PyPI.
 
 name: Tests
 
