@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Earlier versions are listed as published on PyPI, with their release dates; changes made between two releases are listed under the later one.
 
+
+## [5.0.1] – 2026-12-02
+
+Version 5.0.1 fixes the defects found in an external review of version 5.0.0.
+
+### Changed
+
+- Documentation: the README (restructured, with a short overview of how TMPinv works before the details), the docstrings and the comments were fact-checked and restyled (shorter paragraphs and lists); the whitespace of the code was tidied, and the code, the comments and the README example code are wrapped at 80 characters. No change in behavior.
+
+### Fixed
+
+- Reduced model: `r` > 1 with more than one block raises a *TMPinvInputError*. Every block fit built its residual slacks from its own model rows given the other blocks, so that the sweeps did not minimize a common objective: a 4 × 4 table with unit totals, a known unit diagonal and x ≥ 0, whose only solution is the identity, gave 0.625 on the diagonal with every block *'optimal'*. With one block, `r` > 1 is kept (the result equals the full model). Found in an external review.
+- Reduced model: the sweeps stop when the largest change of a cell is below `tolerance`·max|x| (`tolerance` for a zero table) instead of `tolerance`·max(1, max|x|), which stopped a table in units of 10⁻⁹ after one sweep (a row error of 1.875 after the conversion back); the threshold scales with the magnitude of the table, which fixes the premature stop in small units (the number of sweeps can still change with the units, and for 0 < α < 1, the elastic-net estimate of Step 2 depends on the units, in the full model as well, since its L1 and L2 terms scale differently). Found in an external review.
+- `M` that is neither a matrix nor a vector (e.g. a scalar or a 3-D array) raises a *TMPinvInputError* instead of an unrelated exception. Found in an external review.
+- Requires pyclsp ≥ 5.0.1 (the bound tolerance of the first step).
+- Documentation: the reduced model converges toward a least-squares fit of the full problem with `r` = 1 if every block keeps the nonzero singular directions needed for its least-squares update (`rcond` is applied to each block separately); `fixed` is the final working set of the first step.
+- Documentation: the sweeps of the reduced model converge toward a least-squares fit of the full problem if every block keeps the nonzero singular directions needed for its least-squares update (as with the default cutoff); with a cutoff `rcond`, applied to each block, the fit depends on the partition `reduced`. The relative stopping threshold fixes the premature stop in small units, but the number of sweeps can still change with the units. Found in a second external review.
+
 ## [5.0.0] – 2026-11-23
 
 Version 5.0.0 adapts TMPinv to pyclsp 5.0.0, which enforces bounds on the unknowns exactly. The preparation of version 5.0.0 — code changes, tests and documentation — was assisted by Claude (Anthropic), an AI assistant.
@@ -51,7 +69,7 @@ Version 5.0.0 adapts TMPinv to pyclsp 5.0.0, which enforces bounds on the unknow
 - Non-numeric `b_row`, `b_col`, `S`, `M` or `b_val` raised numpy's *ValueError* or *TypeError*, a non-numeric `replace_value` a *ValueError* after the estimation, and a non-numeric or fractional `reduced` a *ValueError* or was truncated by `int()`; they now raise a *TMPinvInputError* ("b_row must be a numeric array (not ragged).", "replace_value must be None or a number.", "reduced must be a pair of whole numbers (rows, columns), each ≥ 3."). A scalar `b_row` or `b_col` (e.g. `float("inf")`) raised a *TypeError* from `len()`; it is now a vector of length 1 and raises "Minimum length for b_row and b_col is 2.". Found in external reviews.
 - Empty `bounds` (`[]`, `()` or an array of shape (0, 2)) raised a numpy broadcasting *ValueError* (an *IndexError* with `zero_diagonal="exact"`); they now raise a *TMPinvInputError* ("Bounds length 0 does not match number of variables …."), as in rtmpinv 3.0.0.
 - Through pyclsp 5.0.0: bounded estimates of tables in small units (e.g. totals of order 10⁻⁴) could stop at a bound, and `rcond=np.nan` returned a zero table; see the pyclsp changelog.
-- `i` and `j` were used unchecked, so that, e.g., `i=1.9` raised an unrelated *TypeError*; they must now be positive whole numbers ("i must be a positive whole number."), and the block index of `summary()`/`summarize()` must be whole, as in rtmpinv 3.0.0.
+- `i` and `j` were used unchecked, so that, e.g. `i=1.9` raised an unrelated *TypeError*; they must now be positive whole numbers ("i must be a positive whole number."), and the block index of `summary()`/`summarize()` must be whole, as in rtmpinv 3.0.0.
 - `S` was rejected for grouped totals (`i`, `j` > 1), since the expected number of rows was computed from the dimensions of the table instead of the number of totals.
 - A tuple of bound pairs was treated as a single (low, high) pair.
 - The reduced model with grouped totals sliced `b_row`/`b_col` by the cell indices and failed in CLSP (now rejected with a *TMPinvInputError*).

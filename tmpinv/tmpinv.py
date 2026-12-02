@@ -1,18 +1,19 @@
 import warnings
 import datetime
 import numbers
-import numpy                           as np
-from   typing          import Sequence
-from   collections.abc import Sequence as sq
-from   clsp            import CLSP
+import numpy as np
+from typing import Sequence
+from collections.abc import Sequence as sq
+from clsp import CLSP
 
 class TMPinvInputError(Exception):
     """
-    Exception class for TMPinv-related input errors.
+    Exception raised for malformed or missing input of tmpinv() or of
+    TMPinvResult.summary().
 
-    Represents internal failures in Tabular Matrix Problems via Pseudoinverse
-    Estimation routines due to malformed or missing input. Supports structured
-    messaging and optional diagnostic augmentation.
+    The message and an optional error code are stored as attributes;
+    str() appends the code, and as_dict() returns both for structured
+    logging.
 
     Parameters
     ----------
@@ -34,17 +35,20 @@ class TMPinvInputError(Exception):
     -----
     raise TMPinvInputError("Both b_row and b_col must be provided", code=201)
     """
-    def __init__(self, message: str = "An error occurred in TMPinv",
-                 code: int | str | None = None):
+    def __init__(
+        self,
+        message: str = "An error occurred in TMPinv",
+        code: int | str | None = None,
+    ):
         self.message = message
         self.code    = code
-        full_message = f"{message} (Code: {code})" if code is not None         \
-                                                   else message
+        full_message = (f"{message} (Code: {code})" if code is not None
+                        else message)
         super().__init__(full_message)
 
     def __str__(self) -> str:
-        return self.message if self.code is None                               \
-                            else f"{self.message} [Code: {self.code}]"
+        return (self.message if self.code is None
+                else f"{self.message} [Code: {self.code}]")
 
     def as_dict(self) -> dict:
         """
@@ -54,7 +58,7 @@ class TMPinvInputError(Exception):
 
 class TMPinvResult:
     """
-    Result container for TMPinv estimation.
+    Result container of tmpinv().
 
     Attributes
     ----------
@@ -62,11 +66,13 @@ class TMPinvResult:
         Indicates if this result comes from the full (non-reduced) model.
 
     model : CLSP or list of CLSP
-        A single CLSP object in the full model, or a list of CLSP objects
-        for each reduced block in the reduced model.
+        A single CLSP object in the full model, or a list of CLSP objects,
+        one per block (row-block by row-block), in the reduced model: the
+        block fits of the last sweep.
 
     x : np.ndarray
-        Final estimated solution matrix of shape (m, p).
+        The estimated table of shape (m, p), symmetrized if
+        symmetric=True, with `replace_value` in the replaced cells.
 
     replaced : np.ndarray
         Boolean mask of shape (m, p) of the cells of `x` set to
@@ -76,8 +82,13 @@ class TMPinvResult:
         Number of block sweeps in the reduced model (None in the full
         model).
     """
-    def __init__(self, full: bool, model, x: np.ndarray,
-                 replaced: np.ndarray | None = None):
+    def __init__(
+        self,
+        full: bool,
+        model,
+        x: np.ndarray,
+        replaced: np.ndarray | None = None,
+    ):
         self.full     = full
         self.model    = model
         self.x        = x
@@ -85,12 +96,16 @@ class TMPinvResult:
                          else replaced)
         self.sweeps   = None
 
-    def summarize(self, i: int | None = None, display : bool = False):
+    def summarize(self, i: int | None = None, display: bool = False):
+        """
+        An alias of summary().
+        """
         return self.summary(i=i, display=display)
 
     def summary(self, i: int | None = None, display: bool = False):
         """
-        Return or print a summary for the TMPinv estimator.
+        Return or print the summary of the CLSP fit (of block `i` in the
+        reduced model).
 
         Parameters
         ----------
@@ -111,76 +126,82 @@ class TMPinvResult:
                 .summarize(display=display))
 
 def TMPinvSolve(
-    S:              Sequence[Sequence[float]] | None = None,
-    M:              Sequence[Sequence[float]] | None = None,
-    b_row:          Sequence[float]           | None = None,
-    b_col:          Sequence[float]           | None = None,
-    b_val:          Sequence[float]           | None = None,
-    i:              int                              = 1,
-    j:              int                              = 1,
-    zero_diagonal:  bool                             = False,
-    reduced:        tuple[int, int]           | None = None,
-    symmetric:      bool                             = False,
-    bounds:         list[tuple[float | None,
-                               float | None]] | None = None,
-    slack_sign:     bool                      | None = None,
-    cond_tolerance: float                     | None = None,
-    sweep_limit:    int                              = 100,
-    *args, **kwargs
+    S: Sequence[Sequence[float]] | None = None,
+    M: Sequence[Sequence[float]] | None = None,
+    b_row: Sequence[float] | None = None,
+    b_col: Sequence[float] | None = None,
+    b_val: Sequence[float] | None = None,
+    i: int = 1,
+    j: int = 1,
+    zero_diagonal: bool = False,
+    reduced: tuple[int, int] | None = None,
+    symmetric: bool = False,
+    bounds: list[tuple[float | None, float | None]] | None = None,
+    slack_sign: bool | None = None,
+    cond_tolerance: float | None = None,
+    sweep_limit: int = 100,
+    *args,
+    **kwargs,
 ) -> TMPinvResult:
     """
     Solve a tabular matrix estimation problem via Convex Least Squares
-    Programming (CLSP).
+    Programming (CLSP), as a full model or by block sweeps (reduced).
+
+    This is the solver called by tmpinv(), which normalizes `bounds`,
+    sets the bounds of zero_diagonal='exact' and applies `replace_value`.
 
     Parameters
     ----------
     S : array_like of shape (m + p, m + p), optional
-        A diagonal sign slack (surplus) matrix with entries in {0, ±1}.
-        -  0 enforces equality (== b_row or b_col),
-        -  1 enforces a lower-than-or-equal (≤) condition,
-        - –1 enforces a greater-than-or-equal (≥) condition.
-        The first `m` diagonal entries correspond to row constraints,
-        and the remaining `p` to column constraints. In the grouped case,
-        `m` and `p` are the lengths of `b_row` and `b_col`. The conditions
-        require signed slacks (`slack_sign`); the rows remain least-squares
-        rows on their infeasible side. Zero columns may be omitted; an S
-        without columns, e.g. of shape (m + p, 0), is S = None.
+        A diagonal sign slack (surplus) matrix with entries in {0, ±1}:
+        -  0 encodes an equality row (== b_row or b_col),
+        -  1 encodes a less-than-or-equal (≤) row,
+        - –1 encodes a greater-than-or-equal (≥) row.
+        The first `m` diagonal entries correspond to the row totals and
+        the remaining `p` to the column totals; with grouped totals, `m`
+        and `p` are the lengths of `b_row` and `b_col`. The conditions
+        require signed slacks (`slack_sign`); the rows remain
+        least-squares rows on their infeasible side. Zero columns may be
+        omitted; an S without columns, e.g. of shape (m + p, 0), is
+        S = None.
     M : array_like of shape (k, m * p), optional
-        A model matrix, for example, with entries in {0, 1}. Each row defines a
-        linear restriction on the flattened solution matrix. The corresponding
-        right-hand side values must be provided in `b_val`. This block is
-        used to encode known cell values (least-squares rows, like the
-        totals).
+        A model matrix, e.g. with entries in {0, 1}. Each row is a linear
+        model row on the table stored row by row, with its right-hand
+        side in `b_val`; typically the selection of known cells
+        (least-squares rows, like the totals).
     b_row : array_like of shape (m,)
-        Right-hand side vector of row totals. A vector (also an array of
-        shape (m, 1) or (1, m)); arrays of more dimensions raise a
-        TMPinvInputError, as do masked entries (np.ma) and dates or times
-        (datetime64, timedelta64, datetime), also inside lists, tuples and
-        object arrays, and a failing conversion method (e.g. __array__) in
-        b_row, b_col, S, M and b_val.
+        Right-hand side vector of row totals: a vector, also an array of
+        shape (m, 1) or (1, m). Arrays of more dimensions raise a
+        TMPinvInputError. In b_row, b_col, S, M and b_val, masked entries
+        (np.ma) and dates or times (datetime64, timedelta64, datetime),
+        also inside lists, tuples and object arrays, and a failing
+        conversion method (e.g. __array__) raise a TMPinvInputError.
     b_col : array_like of shape (p,)
         Right-hand side vector of column totals (as `b_row`).
     b_val : array_like of shape (k,)
-        Right-hand side vector of known cell values.
+        Right-hand side vector of the model rows `M`, e.g. the known cell
+        values.
     i : int, default = 1
-        Number of row groups.
+        Number of rows in a row group: each entry of `b_row` is the sum
+        of `i` consecutive rows, and the table has len(b_row) * i rows.
     j : int, default = 1
-        Number of column groups.
+        Number of columns in a column group: each entry of `b_col` is the
+        sum of `j` consecutive columns, and the table has len(b_col) * j
+        columns.
     zero_diagonal : bool, default = False
-        If True, adds the soft model rows x_kk = 0 (least-squares rows, see
-        `tmpinv()` for an exact zero diagonal).
+        If True, adds the soft model rows x_kk = 0 (least-squares rows;
+        see `tmpinv()` for an exact zero diagonal).
     reduced : tuple of (int, int), optional
-        Dimensions of the reduced problem.
-        If specified, the problem is estimated by block-coordinate sweeps
-        over contiguous submatrices of the original table. For example,
-        reduced = (6, 6) implies 5×5 data blocks (edge blocks may be
-        smaller).
+        Dimensions of the reduced problem. If specified, the problem is
+        estimated by block-coordinate sweeps over contiguous submatrices
+        of the original table. For example, reduced = (6, 6) implies 5×5
+        data blocks (edge blocks may be smaller).
     symmetric : bool, default = False
-        If True, enforces symmetry of the estimated solution matrix as:
-        x = 0.5 * (x + x.T)
-        Applies to TMPinvResult.x only (after the sweeps in the reduced
-        model). For TMPinvResult.model symmetry, add explicit symmetry
-        constraints to M in a full-model solve instead of using this flag.
+        If True, enforces symmetry of the estimated solution matrix as
+        x = 0.5 * (x + x.T). Applies to TMPinvResult.x only (after the
+        sweeps in the reduced model). For TMPinvResult.model symmetry,
+        add explicit symmetry constraints to M in a full-model solve
+        instead of using this flag.
     bounds : list of (low, high) or None, default = None
         Bounds on the m * p cells, one pair per cell (None = unbounded
         side), as normalized by `tmpinv()`. Enforced exactly by CLSP.
@@ -189,13 +210,14 @@ def TMPinvSolve(
         `S` is supplied, False otherwise. Ignored in the reduced model.
     cond_tolerance : float or None, default = None
         Singular-value cutoff for the custom condition number function.
-        If None, the implementation uses an internal relative cutoff of 1e-14.
+        If None, the implementation uses an internal relative cutoff of
+        1e-14.
     sweep_limit : int, default = 100
-        Maximum number of block sweeps in the reduced model. The sweeps
-        stop when the largest change of a cell is below `tolerance` (of
-        CLSP) times max(1, max |x|); otherwise, a RuntimeWarning is issued.
-        In the reduced model, it must be a positive whole number (else a
-        TMPinvInputError); it is ignored in the full model.
+        Maximum number of block sweeps in the reduced model, a positive
+        whole number (else a TMPinvInputError); ignored in the full model.
+        The sweeps stop when the largest change of a cell is below
+        `tolerance` (of CLSP) times max |x| (`tolerance` for a zero
+        table); otherwise, a RuntimeWarning is issued.
 
     Returns
     -------
@@ -204,35 +226,43 @@ def TMPinvSolve(
         matrix `x`.
 
     Notes
-    ----
-    - In the reduced model, the full problem is solved by block-coordinate
-    (Gauss–Seidel) sweeps: each block is fitted by CLSP with the other
-    blocks fixed (the totals minus the sums of the other blocks, its known
-    values and its bounds), starting from the minimum-norm table of the
-    totals clipped to the bounds. The sweeps converge toward a least-squares
-    fit of the full problem, not necessarily the minimum-norm one.
+    -----
+    - Reduced model: the full problem is solved by block-coordinate
+      (Gauss–Seidel) sweeps. Each block is fitted by CLSP with the other
+      blocks fixed: its totals are the totals minus the sums of the other
+      blocks, and its known values and bounds are those of its cells.
+      The sweeps start from the minimum-norm table of the totals, with
+      the known values inserted (the mean of repeated cells) and clipped
+      to the bounds.
+    - Convergence: with r = 1, and if every block keeps the nonzero
+      singular directions needed for its least-squares update (rcond is
+      applied to each block separately; the default cutoff removes only
+      numerically negligible singular values), the sweeps converge toward
+      a least-squares fit of the full problem, not necessarily the
+      minimum-norm one.
     - In the reduced model, `S` is ignored, and `M` must consist of rows
-    of an identity matrix (known cells). Repeated cells, e.g. a known
-    diagonal cell with zero_diagonal=True, are kept as separate rows of
-    their block (their mean is used only for the start). Arbitrary or
-    non-diagonal model matrices cannot be mapped to reduced blocks.
-    Grouped totals (i, j > 1) are not supported in the reduced model.
+      of an identity matrix (known cells); other model matrices cannot be
+      mapped to the blocks. Repeated cells, e.g. a known diagonal cell
+      with zero_diagonal=True, are kept as separate rows of their block.
+      Grouped totals (i, j > 1) are not supported.
+    - With more than one block, only r = 1 is supported (a
+      TMPinvInputError otherwise); one block equals the full model.
     - `bounds` are sliced block-wise in the reduced model.
     """
-    # (m), (p) Process the parameters, assert conformity, and get dimensions
-    if  b_row is None or b_col is None:
+    # (m), (p) Check the parameters and get the dimensions of the table
+    if b_row is None or b_col is None:
         raise TMPinvInputError("Both b_row and b_col must be provided.")
     b_row = _totals(b_row, "b_row").reshape(-1, 1)     # a scalar: length 1
     b_col = _totals(b_col, "b_col").reshape(-1, 1)
-    if  len(b_row) < 2 or len(b_col) < 2:
+    if len(b_row) < 2 or len(b_col) < 2:
         raise TMPinvInputError("Minimum length for b_row and b_col is 2.")
-    if  not np.isfinite(b_row).all() or not np.isfinite(b_col).all():
+    if not np.isfinite(b_row).all() or not np.isfinite(b_col).all():
         raise TMPinvInputError("b_row and b_col must not contain inf or NaN.")
-    i, j  = _whole(i, "i"), _whole(j, "j")
-    m     = b_row.shape[0] * i
-    p     = b_col.shape[0] * j
+    i, j = _whole(i, "i"), _whole(j, "j")
+    m    = b_row.shape[0] * i
+    p    = b_col.shape[0] * j
     _cells(m, p)                                       # i, j not too large
-    if  S     is not None:
+    if S is not None:
         n_rows = b_row.shape[0] + b_col.shape[0]
         S      = _numeric(S, "S")
         if S.ndim != 2:                                # a scalar or vector
@@ -243,29 +273,32 @@ def TMPinvSolve(
                 np.abs(S).sum(axis=0).max(initial=0) > 1 or
                 np.abs(S).sum(axis=1).max(initial=0) > 1):
             raise TMPinvInputError("S must be a zero-padded subset of ±I.")
-        # no slack columns: as S = None
+        # no slack columns: the same as S = None
         if S.shape[1] == 0:
             S = None
-    if  M     is not None:
-        if  b_val is None:
+    if M is not None:
+        if b_val is None:
             raise TMPinvInputError("Both M and b_val must be defined.")
         M = _numeric(M, "M")
-        if  M.ndim == 1:
+        if M.ndim == 1:
             M = M.reshape(1, -1)
-        if  M.shape[1] != m * p:
+        if M.ndim != 2:                                # e.g. a scalar
+            raise TMPinvInputError(f"M must be a matrix (or a vector for one "
+                                   f"row), got {M.ndim} dimensions.")
+        if M.shape[1] != m * p:
             raise TMPinvInputError(f"M must have exactly {m * p} columns.")
-    if  b_val is not None:
-        if  M     is None:
+    if b_val is not None:
+        if M is None:
             raise TMPinvInputError("Both M and b_val must be defined.")
         b_val = _numeric(b_val, "b_val").reshape(-1, 1)
         if not np.isfinite(b_val).all():
             raise TMPinvInputError("b_val must not contain inf or NaN.")
-    if  M is not None and b_val is not None:
-        if  M.shape[0] != b_val.shape[0]:
+    if M is not None and b_val is not None:
+        if M.shape[0] != b_val.shape[0]:
             raise TMPinvInputError(f"M and b_val must have the same number "
                                    f"of rows: "
                                    f"{M.shape[0]} vs {b_val.shape[0]}.")
-    if  bounds is not None and len(bounds) != m * p:
+    if bounds is not None and len(bounds) != m * p:
         raise TMPinvInputError(f"bounds must have exactly {m * p} pairs.")
     kw = {k: v for k, v in kwargs.items() if k not in {"b",
                                                        "S", "M",
@@ -275,80 +308,95 @@ def TMPinvSolve(
                                                        "symmetric", "bounds",
                                                        "slack_sign"}}
 
-    # perform full estimation and return the result
-    if  reduced is None:
-        result   = TMPinvResult(True,  None, np.empty((m, p), dtype=float))
+    # (result) Full model: one CLSP fit of the whole table
+    if reduced is None:
+        result   = TMPinvResult(True, None, np.empty((m, p), dtype=float))
         b_blocks = [b_row, b_col]
         if b_val is not None:
             b_blocks.append(b_val)
         b = np.vstack(b_blocks)
         result.model = CLSP().solve(*args,
                                     problem='ap', b=b,
-                                                  S=S,
-                                                  M=M,
-                                                  m=m,
-                                                  p=p,
-                                                  i=i,
-                                                  j=j,
-                                      zero_diagonal=zero_diagonal,
-                                             bounds=bounds,
-                                         slack_sign=(S is not None
-                                                     if slack_sign is None
-                                                     else slack_sign),
-                                     cond_tolerance=cond_tolerance,
+                                    S=S,
+                                    M=M,
+                                    m=m,
+                                    p=p,
+                                    i=i,
+                                    j=j,
+                                    zero_diagonal=zero_diagonal,
+                                    bounds=bounds,
+                                    slack_sign=(S is not None
+                                                if slack_sign is None
+                                                else slack_sign),
+                                    cond_tolerance=cond_tolerance,
                                     **kw)
         result.x = result.model.x
         result.replaced[:, :] = result.model.status["step1"].startswith(
                                     "not converged")
 
-    # perform reduced estimation by block sweeps and return the result
+    # (result) Reduced model: block-coordinate sweeps
     else:
         try:
             if len(reduced) != 2:
                 raise ValueError
-            reduced  = tuple(_whole(v, "reduced") for v in reduced)
+            reduced = tuple(_whole(v, "reduced") for v in reduced)
         except (TypeError, ValueError, TMPinvInputError):
             raise TMPinvInputError("reduced must be a pair of whole numbers "
                                    "(rows, columns), each ≥ 3.")
-        if  reduced[0] < 3 or reduced[1] < 3:
+        if reduced[0] < 3 or reduced[1] < 3:
             raise TMPinvInputError("Each reduced block must be at least "
                                    "(3, 3), i.e. 2×2 data blocks.")
-        # int(): 1.9 gave 1
+        # a whole number (int() would turn 1.9 into 1)
         sweep_limit = _whole(sweep_limit, "sweep_limit")
-        if  i != 1 or j != 1:
+        if i != 1 or j != 1:
             raise TMPinvInputError("Grouped totals (i, j > 1) are not "
                                    "supported in the reduced model.")
+        # r > 1 (the residual-sign refinement) builds the slacks of a block
+        # from its own residuals, which change between the block updates,
+        # so that the sweeps would not minimize a common objective: a 4×4
+        # table with unit totals, a known unit diagonal and x ≥ 0, whose
+        # only solution is the identity, gave 0.625 on the diagonal with
+        # reduced=(3, 3), r=2 and every block 'optimal'. One block is the
+        # full model; an invalid r is left to CLSP (CLSPError).
+        r_ = kwargs.get("r", 1)
+        if (isinstance(r_, numbers.Real) and
+               not isinstance(r_, (bool, np.bool_)) and _float(r_) and
+               r_ > 1 and (m > reduced[0] - 1 or p > reduced[1] - 1)):
+            raise TMPinvInputError("r > 1 (the residual-sign refinement) is "
+                                   "not supported in the reduced model with "
+                                   "more than one block; use r=1 or the "
+                                   "full model.")
         result   = TMPinvResult(False, [], np.empty((m, p), dtype=float))
         m_subset = reduced[0] - 1
         p_subset = reduced[1] - 1
-        # an invalid value is left to CLSP (CLSPError)
+        # the stopping tolerance; an invalid value is left to CLSP
         tol      = kwargs.get("tolerance")
         tol      = (float(tol) if (isinstance(tol, numbers.Real) and
                                    not isinstance(tol, (bool, np.bool_)) and
                                    _float(tol))
                     else np.sqrt(np.finfo(float).eps))
 
-        if  zero_diagonal:                             # not processed by CLSP
+        if zero_diagonal:                              # as known zeros in M
             M_diag = np.zeros((min(m, p), m * p))
             b_diag = np.zeros((min(m, p),     1))
             for k in range(min(m, p)):
                 M_diag[k, k * p + k] = 1
-            M      = (M_diag.copy()          if M     is None or M.size     == 0
-                                             else np.vstack([M,     M_diag]))
-            b_val  = (b_diag.copy()          if b_val is None or b_val.size == 0
-                                             else np.vstack([b_val, b_diag]))
+            M     = (M_diag.copy() if M is None or M.size == 0
+                                   else np.vstack([M, M_diag]))
+            b_val = (b_diag.copy() if b_val is None or b_val.size == 0
+                                   else np.vstack([b_val, b_diag]))
             del M_diag, b_diag
-        # (cells), (vals) Cell and value of every model row, repeated cells
-        # kept as separate rows; (X_true) their mean, used only as a start
-        cells  = np.empty(0, dtype=int)
-        vals   = np.empty(0, dtype=np.float64)
-        if  M is not None:
-            if  not ((np.isclose(M, 0) | np.isclose(M, 1)).all() and
-                     (np.isclose(M, 1).sum(axis=1) == 1).all()):
+        # (cells), (vals) The cell and value of every model row, repeated
+        # cells kept as separate rows; (X_true) their mean, for the start
+        cells = np.empty(0, dtype=int)
+        vals  = np.empty(0, dtype=np.float64)
+        if M is not None:
+            if not ((np.isclose(M, 0) | np.isclose(M, 1)).all() and
+                    (np.isclose(M, 1).sum(axis=1) == 1).all()):
                 raise TMPinvInputError("M must consist of rows of the "
                                        "identity matrix in the reduced model.")
-            cells  = np.argmax(M, axis=1)              # M has m * p columns
-            vals   = b_val.ravel(order='C')
+            cells = np.argmax(M, axis=1)               # M has m * p columns
+            vals  = b_val.ravel(order='C')
         n_obs  = np.bincount(cells, minlength=m * p).reshape(m, p)
         X_true = np.where(n_obs > 0,
                           np.bincount(cells, vals, m * p).reshape(m, p) /
@@ -356,21 +404,22 @@ def TMPinvSolve(
                           np.nan)
         r_obs, c_obs = np.divmod(cells, p)
 
-        if  S is not None and np.size(S) > 0:
+        if S is not None and np.size(S) > 0:
             warnings.warn("User-provided S is ignored in the reduced model.",
                           UserWarning)
 
         # (x_lb), (x_ub) Bounds on the cells
-        x_lb   = np.full((m, p), -np.inf)
-        x_ub   = np.full((m, p),  np.inf)
-        if  bounds is not None:
+        x_lb = np.full((m, p), -np.inf)
+        x_ub = np.full((m, p),  np.inf)
+        if bounds is not None:
             x_lb = np.array([-np.inf if l is None else l
                              for l, _ in bounds]).reshape(m, p)
-            x_ub = np.array([ np.inf if h is None else h
+            x_ub = np.array([np.inf if h is None else h
                              for _, h in bounds]).reshape(m, p)
 
-        # (x) Start: min-norm fit of the totals, known values, bounds
-        shift  = (b_col.sum() - b_row.sum()) / (m + p) # LS shift of totals
+        # (x) Start: the min-norm fit of the totals (shifted to a common
+        # grand total), with the known values inserted, clipped to bounds
+        shift  = (b_col.sum() - b_row.sum()) / (m + p)
         x      = ((b_row + shift) / p + (b_col.T - shift) / m -
                   (b_row.sum() + m * shift) / (m * p))
         x      = np.clip(np.where(np.isnan(X_true), x, X_true), x_lb, x_ub)
@@ -384,7 +433,7 @@ def TMPinvSolve(
             x_prev       = x.copy()
             result.model = []
             for m_start, m_end, p_start, p_end in blocks:
-                x_rest   = x.copy()                    # other blocks
+                x_rest = x.copy()                      # the other blocks
                 x_rest[m_start:m_end, p_start:p_end] = 0.0
                 B_subset = None
                 b_subset = [(b_row - x_rest.sum(axis=1, keepdims=True)
@@ -392,36 +441,40 @@ def TMPinvSolve(
                             (b_col - x_rest.sum(axis=0).reshape(-1, 1)
                             )[p_start:p_end]]
                 M_subset = None
-                if bounds              is not None:
-                    B_subset     = [bounds[r * p + c]
-                                    for r in range(m_start, m_end)
-                                    for c in range(p_start, p_end)]
-                if M                   is not None:
-                    in_block     = ((r_obs >= m_start) & (r_obs < m_end) &
-                                    (c_obs >= p_start) & (c_obs < p_end))
-                    if in_block.any():                 # the original rows
-                        local    = ((r_obs - m_start) * (p_end - p_start) +
-                                    (c_obs - p_start))[in_block]
+                if bounds is not None:
+                    B_subset = [bounds[r * p + c]
+                                for r in range(m_start, m_end)
+                                for c in range(p_start, p_end)]
+                if M is not None:
+                    in_block = ((r_obs >= m_start) & (r_obs < m_end) &
+                                (c_obs >= p_start) & (c_obs < p_end))
+                    if in_block.any():                 # rows of M, not means
+                        local = ((r_obs - m_start) * (p_end - p_start) +
+                                 (c_obs - p_start))[in_block]
                         b_subset.append(vals[in_block].reshape(-1, 1))
                         M_subset = np.eye((m_end - m_start) *
                                           (p_end - p_start))[local, :]
-                tmp      = CLSP().solve(*args,
-                                        problem='ap', b=np.vstack(b_subset),
-                                                      M=M_subset,
-                                                      m=m_end - m_start,
-                                                      p=p_end - p_start,
-                                                      i=i,
-                                                      j=j,
-                                          zero_diagonal=False,
-                                                 bounds=B_subset,
-                                         cond_tolerance=cond_tolerance,
-                                        **kw)
+                tmp = CLSP().solve(*args,
+                                   problem='ap', b=np.vstack(b_subset),
+                                   M=M_subset,
+                                   m=m_end - m_start,
+                                   p=p_end - p_start,
+                                   i=i,
+                                   j=j,
+                                   zero_diagonal=False,
+                                   bounds=B_subset,
+                                   cond_tolerance=cond_tolerance,
+                                   **kw)
                 result.model.append(tmp)
                 x[m_start:m_end, p_start:p_end] = tmp.x
                 result.replaced[m_start:m_end, p_start:p_end] = (
                     tmp.status["step1"].startswith("not converged"))
             change = np.max(np.abs(x - x_prev))
-            if  change < tol * max(1.0, np.max(np.abs(x))):
+            # relative to max |x|, without an absolute floor (with
+            # tol·max(1, max|x|), a table in units of 1e-9 stopped after one
+            # sweep); an all-zero table stops at once
+            x_max  = np.max(np.abs(x))
+            if change < tol * (x_max if x_max > 0.0 else 1.0):
                 break
         else:
             warnings.warn(f"Reduced model: the block sweeps did not converge "
@@ -430,9 +483,9 @@ def TMPinvSolve(
         result.x      = x
         result.sweeps = n_sweep
 
-    # enforce symmetry
-    if  symmetric:
-        if  result.x.shape[0] != result.x.shape[1]:
+    # (x) Symmetrize after the fit (result.x only, not result.model)
+    if symmetric:
+        if result.x.shape[0] != result.x.shape[1]:
             raise TMPinvInputError("symmetric=True requires a square matrix "
                                    "(m == p).")
         result.x = float(0.5) * (result.x + result.x.T)
@@ -440,13 +493,14 @@ def TMPinvSolve(
     return result
 
 def tmpinv(
-    bounds:          list[tuple[float | None, float | None]] | \
-                          tuple[float | None, float | None]  | None = None,
-    replace_value:   float                                   | None = np.nan,
-    tolerance:       float = np.sqrt(np.finfo(float).eps),
-    iteration_limit: int   = 50,
-    cond_tolerance:  float                                   | None = None,
-    *args, **kwargs
+    bounds: (list[tuple[float | None, float | None]]
+             | tuple[float | None, float | None] | None) = None,
+    replace_value: float | None = np.nan,
+    tolerance: float = np.sqrt(np.finfo(float).eps),
+    iteration_limit: int = 50,
+    cond_tolerance: float | None = None,
+    *args,
+    **kwargs,
 ) -> TMPinvResult:
     """
     Solve a tabular matrix estimation problem via Convex Least Squares
@@ -455,39 +509,44 @@ def tmpinv(
     Parameters
     ----------
     bounds : sequence of (low, high), optional
-        Bounds on cell values. If a single tuple (low, high) is given, it
-        is applied to all m * p cells. Example: (0, None). None, np.nan and
-        ±np.inf denote an unbounded side, low = high fixes a cell. The
-        bounds are enforced exactly by CLSP (block-wise in the reduced
-        model).
+        Bounds on the cell values, e.g. (0, None). A single pair (low,
+        high), also a list or tuple of one pair, is applied to all m * p
+        cells; a sequence of m * p pairs (row-major) or an array of shape
+        (m * p, 2) gives one pair per cell. None, np.nan and ±np.inf
+        denote an unbounded side; low = high fixes a cell. The bounds are
+        enforced exactly by CLSP (block-wise in the reduced model).
     replace_value : float or None, default = np.nan
         Replacement value for the cells of a full or block model whose
         bounded first step did not converge (status "step1" starting with
         'not converged') and for the cells that violate their bounds by
-        more than `tolerance` after symmetrization. If None, no cell is
-        replaced. The replaced cells are marked in TMPinvResult.replaced.
+        more than `tolerance`, e.g. after the symmetrization with
+        asymmetric bounds; with symmetric=True, the mirror cells of
+        replaced cells are replaced as well. If None, no cell is replaced.
+        The replaced cells are marked in TMPinvResult.replaced.
     tolerance : float, optional
         Tolerance of CLSP, of the bound check of `replace_value` and of
         the sweeps of the reduced model. Default (also for None) is the
         square root of machine epsilon.
     iteration_limit : int, default = 50
-        Maximum number of iterations of the refinement loop and of the
-        passes of the bounded first step in CLSP.
+        Maximum number of iterations of the refinement loop (r > 1) and of
+        the passes of the bounded first step in CLSP.
     cond_tolerance : float or None, default = None
         Singular-value cutoff for the custom condition number function.
-        If None, the implementation uses an internal relative cutoff of 1e-14.
+        If None, the implementation uses an internal relative cutoff of
+        1e-14.
     *args, **kwargs : additional arguments
-        Passed directly to TMPinvSolve() (e.g. reduced, sweep_limit) and
-        CLSP (e.g. r, Z, rcond, final, alpha, scale, slack_sign, and CVXPY
-        solver arguments). In addition, zero_diagonal='exact' sets the
-        bounds of the diagonal cells to (0, 0) instead of adding soft model
-        rows (zero_diagonal=True).
+        Passed directly to TMPinvSolve() (e.g. b_row, b_col, S, M, b_val,
+        i, j, reduced, sweep_limit, symmetric) and CLSP (e.g. r, Z, rcond,
+        final, alpha, scale, slack_sign and CVXPY solver arguments). In
+        addition, zero_diagonal='exact' sets the bounds of the diagonal
+        cells to (0, 0) instead of adding the soft model rows of
+        zero_diagonal=True.
 
     Returns
     -------
     TMPinvResult
         An object containing the fitted CLSP model(s), the solution
-        matrix `x`, and the mask `replaced`.
+        matrix `x` and the mask `replaced`.
 
     Examples
     --------
@@ -500,37 +559,37 @@ def tmpinv(
      [0.5  4.75 4.75]
      [0.5  4.75 4.75]]
     """
-    # (n_cells) Get cell count from keyword arguments
-    if  kwargs.get("b_row") is None or kwargs.get("b_col") is None:
+    # (n_cells) Check the totals and get the number of cells
+    if kwargs.get("b_row") is None or kwargs.get("b_col") is None:
         raise TMPinvInputError("Both b_row and b_col must be provided.")
     for name in ("b_row", "b_col"):                    # a scalar: length 1
         kwargs[name] = _totals(kwargs[name], name)
-    if  "symmetric" in kwargs:                         # strict flag
+    if "symmetric" in kwargs:                          # strict flag
         kwargs["symmetric"] = _flag(kwargs["symmetric"], "symmetric")
-    if  len(kwargs.get("b_row")) < 2 or len(kwargs.get("b_col")) < 2:
+    if len(kwargs.get("b_row")) < 2 or len(kwargs.get("b_col")) < 2:
         raise TMPinvInputError("Minimum length for b_row and b_col is 2.")
     m       = len(kwargs.get("b_row")) * _whole(kwargs.get("i", 1), "i")
     p       = len(kwargs.get("b_col")) * _whole(kwargs.get("j", 1), "j")
     n_cells = _cells(m, p)
-    # None: the default, also for the bound check below
-    if  tolerance is None:
+    # None gives the default, also for the bound check below
+    if tolerance is None:
         tolerance = np.sqrt(np.finfo(float).eps)
-    if  replace_value is not None and (isinstance(replace_value,
-                                                  (bool, np.bool_)) or
-                                       not isinstance(replace_value,
-                                                      numbers.Real) or
-                                       not _float(replace_value)):
+    if replace_value is not None and (isinstance(replace_value,
+                                                 (bool, np.bool_)) or
+                                      not isinstance(replace_value,
+                                                     numbers.Real) or
+                                      not _float(replace_value)):
         raise TMPinvInputError("replace_value must be None or a number.")
-    if  bounds is None:
+    if bounds is None:
         bounds = (None, None)
-    if  isinstance(bounds, np.ndarray):
+    if isinstance(bounds, np.ndarray):
         bounds = bounds.tolist()
-    if  (isinstance(bounds, sq) and len(bounds) == 2 and
-         all(v is None or isinstance(v, numbers.Real) for v in bounds)):
+    if (isinstance(bounds, sq) and len(bounds) == 2 and
+        all(v is None or isinstance(v, numbers.Real) for v in bounds)):
         bounds = [tuple(bounds)] * n_cells             # replicate (low, high)
-    elif   isinstance(bounds, sq):                     # normalize bounds
-        # incl. empty
-        if  len(bounds) != 1 and len(bounds) != n_cells:
+    elif isinstance(bounds, sq):                       # normalize bounds
+        # one pair or one per cell (an empty sequence is rejected)
+        if len(bounds) != 1 and len(bounds) != n_cells:
             raise TMPinvInputError(f"Bounds length {len(bounds)} does not "
                                    f"match number of variables {n_cells}.")
         elif len(bounds) == 1:
@@ -538,23 +597,23 @@ def tmpinv(
     else:
         raise TMPinvInputError("bounds must be None, a (low, high) pair, or "
                                "a sequence of (low, high) pairs.")
-    try:                                               # unbounded: None
+    try:                                               # unbounded side: None
         bounds = [(None if l is None or np.isnan(l) or l == -np.inf
                         else float(l),
-                   None if h is None or np.isnan(h) or h ==  np.inf
+                   None if h is None or np.isnan(h) or h == np.inf
                         else float(h)) for l, h in bounds]
     except (TypeError, ValueError):
         raise TMPinvInputError("bounds must be None, a (low, high) pair, or "
                                "a sequence of (low, high) pairs.")
-    if  any(l is not None and h is not None and l > h or
-            l is not None and np.isinf(l) or h is not None and np.isinf(h)
-            for l, h in bounds):
+    if any(l is not None and h is not None and l > h or
+           l is not None and np.isinf(l) or h is not None and np.isinf(h)
+           for l, h in bounds):
         raise TMPinvInputError("bounds must satisfy low ≤ high.")
 
     # (zero_diagonal) Set the bounds of the diagonal cells to (0, 0)
     zero_diagonal = kwargs.get("zero_diagonal", False)
-    if  isinstance(zero_diagonal, str):
-        if  zero_diagonal != "exact":
+    if isinstance(zero_diagonal, str):
+        if zero_diagonal != "exact":
             raise TMPinvInputError("zero_diagonal must be True, False or "
                                    "'exact'.")
         for k in range(min(m, p)):
@@ -568,37 +627,37 @@ def tmpinv(
           not isinstance(zero_diagonal, (bool, np.bool_, numbers.Real)) or
           not _float(zero_diagonal) or
           np.isnan(float(zero_diagonal))):
-        # 10**400: no float, np.isnan raised a TypeError
+        # e.g. 10**400, which has no float value for np.isnan
         raise TMPinvInputError("zero_diagonal must be True, False or "
                                "'exact'.")
 
-    # (result) Perform estimation with bounds enforced by CLSP
+    # (result) Estimate the table with the bounds enforced by CLSP
     kw     = {k: v for k, v in kwargs.items() if k not in {"zero_diagonal"}}
     result = TMPinvSolve(*args, bounds=(bounds if any(l is not None or
                                                       h is not None
                                                       for l, h in bounds)
                                         else None),
-                                zero_diagonal=(False
-                                               if isinstance(zero_diagonal,
-                                                             str)
-                                               else bool(zero_diagonal)),
-                                tolerance=tolerance,
-                                iteration_limit=iteration_limit,
-                                cond_tolerance=cond_tolerance,
-                                **kw)
+                         zero_diagonal=(False
+                                        if isinstance(zero_diagonal,
+                                                      str)
+                                        else bool(zero_diagonal)),
+                         tolerance=tolerance,
+                         iteration_limit=iteration_limit,
+                         cond_tolerance=cond_tolerance,
+                         **kw)
 
-    # (result) Replace non-converged and out-of-bound values
+    # (result) Replace the cells of unconverged fits and out-of-bound cells
     x        = result.x.reshape(-1, 1)
     x_lb     = np.array([l if l is not None else -np.inf
-                         for  l, _ in bounds]).reshape(-1, 1)
-    x_ub     = np.array([h if h is not None else  np.inf
-                         for  _, h in bounds]).reshape(-1, 1)
-    replaced = (result.replaced.reshape(-1, 1)                     |
+                         for l, _ in bounds]).reshape(-1, 1)
+    x_ub     = np.array([h if h is not None else np.inf
+                         for _, h in bounds]).reshape(-1, 1)
+    replaced = (result.replaced.reshape(-1, 1) |
                 (x < x_lb - tolerance) | (x > x_ub + tolerance)).reshape(
                 result.x.shape)
-    if  kwargs.get("symmetric", False):
-        replaced = replaced | replaced.T               # (final) symmetry
-    if  replace_value is None:
+    if kwargs.get("symmetric", False):
+        replaced = replaced | replaced.T               # mirror cells too
+    if replace_value is None:
         replaced = np.zeros_like(replaced)
     else:
         result.x = result.x.copy()
@@ -609,10 +668,12 @@ def tmpinv(
 
 def _numeric(x, name):
     """
-    Return `x` (array_like) as a float64 array; otherwise (non-numeric or
-    ragged input, masked entries, dates or times, also inside lists, tuples
-    and object arrays, a list or object array that contains itself, or a
-    failing conversion method of `x`) raise a TMPinvInputError.
+    Return `x` (array_like) as a float64 array.
+
+    A TMPinvInputError is raised for non-numeric, ragged or complex input,
+    for masked entries and dates or times (also inside lists, tuples and
+    object arrays), for a list or object array that contains itself and
+    for a failing conversion method of `x`.
     """
     try:
         _leaves(x, name)                               # at any depth
@@ -638,45 +699,46 @@ def _numeric(x, name):
 
 def _leaves(x, name):
     """
-    Raise a TMPinvInputError for a masked entry (np.ma) or a date or time
-    (datetime64, timedelta64, datetime.date, .time, .timedelta) at any
-    depth of `x` (lists, tuples, object arrays), whose entries np.asarray()
-    converts one by one (a masked 99 gave 99, a datetime64 its days since
-    1970). Arrays of a numeric dtype are not walked. A list or object array
-    that contains itself raises a TMPinvInputError as well (it was walked
-    forever); a container repeated without a cycle is walked once.
+    Check the entries of `x` at any depth (lists, tuples, object arrays).
+
+    np.asarray() converts such entries one by one, so that a masked 99
+    would become 99 and a datetime64 its days since 1970. A
+    TMPinvInputError is therefore raised for a masked entry (np.ma), a date
+    or time (datetime64, timedelta64, datetime.date, .time, .timedelta) and
+    a list or object array that contains itself. Arrays of a numeric dtype
+    are not walked; a container repeated without a cycle is walked once.
     """
     when  = (np.datetime64, np.timedelta64, datetime.date, datetime.time,
              datetime.timedelta)
     stack = [(x, False)]
-    # ids of the open and the walked containers
+    # ids of the open (on the current path) and of the walked containers
     path  = set()
     seen  = set()
     while stack:
         v, leave = stack.pop()
-        # all its entries are walked
-        if  leave:
+        # all entries of v are walked: v leaves the path
+        if leave:
             path.discard(id(v))
             continue
-        if  v is np.ma.masked or (isinstance(v, np.ndarray) and
-                                  np.ma.is_masked(v)):
+        if v is np.ma.masked or (isinstance(v, np.ndarray) and
+                                 np.ma.is_masked(v)):
             raise TMPinvInputError(f"{name} must not contain masked "
                                    f"(missing) values.")
-        if  isinstance(v, when) or (isinstance(v, np.ndarray) and
-                                    v.dtype.kind in "mM"):
+        if isinstance(v, when) or (isinstance(v, np.ndarray) and
+                                   v.dtype.kind in "mM"):
             raise TMPinvInputError(f"{name} must be numeric, not a date or "
                                    f"time (convert it to numbers "
                                    f"explicitly).")
-        if  isinstance(v, np.ndarray) and v.dtype == object:
+        if isinstance(v, np.ndarray) and v.dtype == object:
             items = v.ravel().tolist()                 # entries, not rows
         elif isinstance(v, (list, tuple)):
             items = v
         else:
             continue
-        if  id(v) in path:                             # inside itself
+        if id(v) in path:                              # inside itself
             raise TMPinvInputError(f"{name} must not contain itself (a "
                                    f"cyclic list or array).")
-        if  id(v) not in seen:                         # [a, a]: walk a once
+        if id(v) not in seen:                          # [a, a]: walk a once
             path.add(id(v))
             seen.add(id(v))
             stack.append((v, True))
@@ -684,26 +746,27 @@ def _leaves(x, name):
 
 def _flag(x, name):
     """
-    Return `x` as a bool if it is True, False (also NumPy booleans and the
-    integers 0 and 1); otherwise raise a TMPinvInputError (a string such as
-    "no" would be truthy in Python but FALSE for isTRUE() in R).
+    Return `x` as a bool if it is True or False (also a NumPy boolean or
+    the integer 0 or 1); otherwise raise a TMPinvInputError. A string such
+    as "no" is rejected: it is truthy in Python, but FALSE for isTRUE() in
+    the R port.
     """
-    if  (isinstance(x, (bool, np.bool_)) or
-         (isinstance(x, numbers.Integral) and x in (0, 1))):
+    if (isinstance(x, (bool, np.bool_)) or
+        (isinstance(x, numbers.Integral) and x in (0, 1))):
         return bool(x)
     raise TMPinvInputError(f"{name} must be True or False.")
 
 def _block(i, n):
     """
     Return the block index `i` as an int if it is a scalar, finite whole
-    number in 0..n-1; otherwise raise a TMPinvInputError (also for bools,
+    number in 0..n-1; otherwise raise a TMPinvInputError, also for bools,
     strings, lists, complex numbers and functions, which int() would
-    convert or reject with a TypeError).
+    convert or reject with a TypeError.
     """
     # nan, inf: False; no float(), which overflows for a Fraction(10**400)
-    if  (isinstance(i, (bool, np.bool_)) or
-         not isinstance(i, numbers.Real) or
-         not 0 <= i <= n - 1 or i != int(i)):
+    if (isinstance(i, (bool, np.bool_)) or
+        not isinstance(i, numbers.Real) or
+        not 0 <= i <= n - 1 or i != int(i)):
         raise TMPinvInputError(f"i must be in 0..{n - 1} for reduced model.")
     return int(i)
 
@@ -712,21 +775,22 @@ def _whole(x, name):
     Return `x` as an int if it is a scalar, finite, positive whole number;
     otherwise raise a TMPinvInputError.
     """
-    if  (isinstance(x, (bool, np.bool_)) or
-         not isinstance(x, numbers.Real) or
-         not _float(x) or not np.isfinite(float(x)) or
-         x < 1 or x != int(x)):
+    if (isinstance(x, (bool, np.bool_)) or
+        not isinstance(x, numbers.Real) or
+        not _float(x) or not np.isfinite(float(x)) or
+        x < 1 or x != int(x)):
         raise TMPinvInputError(f"{name} must be a positive whole number.")
     return int(x)
 
 def _totals(x, name):
     """
     Return the totals `x` as a 1-D float64 array if `x` is a scalar, a
-    vector or a matrix of one row or one column; otherwise (e.g. a 2 × 2 × 2
-    array, which was flattened into 8 totals) raise a TMPinvInputError.
+    vector or a matrix of one row or one column; otherwise raise a
+    TMPinvInputError (e.g. for a 2 × 2 × 2 array, which would be flattened
+    into 8 totals).
     """
     a = _numeric(x, name)
-    if  a.ndim > 2 or (a.ndim == 2 and min(a.shape) > 1):
+    if a.ndim > 2 or (a.ndim == 2 and min(a.shape) > 1):
         raise TMPinvInputError(f"{name} must be a vector (or a matrix of one "
                                f"row or column), got shape {a.shape}.")
     return a.ravel()
@@ -734,10 +798,10 @@ def _totals(x, name):
 def _cells(m, p):
     """
     Return the number of cells m·p if an array of m·p elements can be
-    indexed; otherwise (e.g. i = 1e300) raise a TMPinvInputError instead of
-    numpy's OverflowError.
+    indexed; otherwise (e.g. for i = 1e300) raise a TMPinvInputError
+    instead of numpy's OverflowError.
     """
-    if  m * p > np.iinfo(np.intp).max:
+    if m * p > np.iinfo(np.intp).max:
         raise TMPinvInputError(f"i and j are too large: the table would "
                                f"have more than {np.iinfo(np.intp).max} "
                                f"cells.")
@@ -753,3 +817,4 @@ def _float(x):
         return True
     except (TypeError, ValueError, OverflowError):
         return False
+# an extra line to even the total number
