@@ -210,8 +210,12 @@ def TMPinvSolve(
     (Gauss–Seidel) sweeps: each block is fitted by CLSP with the other
     blocks fixed (the totals minus the sums of the other blocks, its known
     values and its bounds), starting from the minimum-norm table of the
-    totals clipped to the bounds. The sweeps converge toward a least-squares
-    fit of the full problem, not necessarily the minimum-norm one.
+    totals clipped to the bounds. With r=1, and if every block keeps the
+    nonzero singular directions needed for its least-squares update (rcond
+    applies to each block separately; the default cutoff removes only
+    numerically negligible singular values), the sweeps converge toward a
+    least-squares fit of the full problem, not necessarily the minimum-norm
+    one.
     - In the reduced model, `S` is ignored, and `M` must consist of rows
     of an identity matrix (known cells). Repeated cells, e.g. a known
     diagonal cell with zero_diagonal=True, are kept as separate rows of
