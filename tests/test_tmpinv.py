@@ -1,5 +1,5 @@
 """
-Regression and acceptance tests for pytmpinv 5.0.1.
+Regression and acceptance tests for pytmpinv 5.1.0.
 
 The references are computed with numpy, scipy and pyclsp's CLSP only. Runs
 under pytest or as a plain script: `python tests/test_tmpinv.py`. With the
@@ -118,7 +118,7 @@ def test_imports_package_under_test():
     path = Path(tmpinv.__file__).resolve().parent
     assert (path != ROOT / "tmpinv") if INSTALLED else (path == ROOT /
                                                         "tmpinv")
-    assert tmpinv.__version__ == "5.0.1"
+    assert tmpinv.__version__ == "5.1.0"
     assert clsp.__version__.split(".")[0] == "5"
 
 # 1. Full model with known totals
@@ -141,6 +141,18 @@ def test_full_nonnegative_exact():
     assert _converged(res.model) and res.model.status["rho"] == "bvls"
     assert list(np.flatnonzero(res.model.fixed)) == [0]
     assert res.model.residual < TOL and not res.replaced.any()
+
+def test_full_zero_total_not_replaced():
+    # totals (0, 5.5) by row and by column, x ≥ 0: the noise of the
+    # truncated A_k (a gradient of 1.1e-15 at the cells of the zero
+    # totals) failed Step 1's tolerance of 0 there, and every cell was
+    # replaced by NaN; the exact table is returned
+    for alpha in (0.0, 0.35, 1.0):
+        res = tmp(b_row=[0.0, 5.5], b_col=[0.0, 5.5], bounds=(0, None),
+                  alpha=alpha)
+        assert not res.replaced.any(), (alpha, res.model.status)
+        assert res.model.status["step1"] == "converged", res.model.status
+        assert _close(res.x, [[0.0, 0.0], [0.0, 5.5]], 1e-12), res.x
 
 def test_full_nonnegative_random_tables():
     for seed in range(5):
@@ -612,6 +624,10 @@ def test_malformed_inputs():
             text="replace_value must be None or a number")
     _raises(lambda: tmp(b_row=[1, 1], b_col=[1, 1], i=10 ** 400),
             text="i must be a positive whole number")
+    # a NumPy complex scalar bound was made real (with a ComplexWarning)
+    _raises(lambda: tmp(b_row=[1, 1], b_col=[1, 1],
+                        bounds=[(0, np.complex128(2 + 7j))]),
+            text="bounds must be real, not complex")
 
 def test_totals_shape_groups_and_zero_diagonal():
     # 3-D totals were flattened (np.zeros((2, 2, 2)) gave an 8 x 2 table),
@@ -730,6 +746,118 @@ def test_M_must_be_a_matrix():
             TMPinvInputError, "M must be a matrix")
     _raises(lambda: tmp(b_row=[1, 2], b_col=[1, 2], M=np.zeros((1, 2, 2)),
                         b_val=[1]), TMPinvInputError, "M must be a matrix")
+
+# 5.0.1: stopping rule and check of the reduced model (external review)
+_D8 = np.diag([1e8, 1.0, 1.0, 1.0])
+
+def _reduced(**kw):
+    """tmp(**kw) and the messages of its "Reduced model" warnings."""
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        res = tmp(**kw)
+    return res, [str(v.message) for v in w
+                 if str(v.message).startswith("Reduced model")]
+
+def _d8(u=1.0, **kw):
+    """diag(1e8, 1, 1, 1) in units of u, every diagonal cell known."""
+    X = _D8 * u
+    return _reduced(**(dict(b_row=X.sum(1), b_col=X.sum(0), M=_M4,
+                            b_val=np.diag(X), bounds=(0, None),
+                            reduced=(3, 3)) | kw))
+
+def test_reduced_mixed_scale_stop():
+    # the sweeps stopped when max |dx| < tol·max |x| (1.49 here): after 22
+    # sweeps at 0.398 on the unit diagonal, without a warning
+    for bounds in ((0, None), (0, 2e8)):
+        res, w = _d8(bounds=bounds)
+        assert np.allclose(np.diag(res.x), np.diag(_D8), rtol=1e-6, atol=0)
+        assert not w and res.converged is True, w
+        assert res.check["change"] <= 1.0 and res.check["residual"] <= 1.0
+    for u in (1e-9, 1e6):                              # the same sweeps
+        out, w = _d8(u)
+        assert out.sweeps == res.sweeps and not w and out.converged, u
+        assert np.allclose(np.diag(out.x), np.diag(_D8) * u, rtol=1e-6,
+                           atol=0), u
+    # totals above 1.3e154: ‖b‖₂ overflowed, the floor was inf, and the
+    # sweeps stopped after one sweep, converged, 25 % off
+    out, w = _d8(1e160)                                # CLSP: overflow too
+    assert out.sweeps > 1 and not w and out.converged
+    assert np.allclose(np.diag(out.x), np.diag(_D8) * 1e160, rtol=1e-6,
+                       atol=0)
+    # the limit warning includes q/(1 - q) of a slow contraction
+    res, w = _d8(sweep_limit=res.sweeps - 1)
+    assert not res.converged and res.check["change"] > 1.0
+    assert len(w) == 1 and "sweep_limit" in w[0], w
+    assert f"{res.check['change']:.3e}" in w[0] and "q/(1 - q)" in w[0]
+
+def test_reduced_zero_table_and_zero_rows():
+    res, w = _reduced(b_row=np.zeros(4), b_col=np.zeros(4),
+                      bounds=(0, None), reduced=(3, 3))
+    assert res.sweeps == 1 and res.converged and not w
+    assert res.check == {"change": 0.0, "residual": 0.0}
+    assert np.all(res.x == 0.0)
+    # a zero row and column (cells ≥ 0): each cell may keep a floor of
+    # rounding (a false warning), and a sweep from an extrapolation is
+    # not a stop (stopped with the zero row at 35 times its tolerance)
+    rng = np.random.default_rng(5015)
+    m, p = rng.integers(7, 10, size=2)
+    X   = rng.uniform(0, 10, size=(m, p))
+    X[:3, :3] = 0.0
+    X[rng.integers(3, m), :] = 0.0
+    X[:, rng.integers(3, p)] = 0.0
+    idx = np.sort(rng.choice(m * p, size=round(0.1 * m * p), replace=False))
+    res, w = _reduced(b_row=X.sum(1), b_col=X.sum(0), M=np.eye(m * p)[idx],
+                      b_val=X.ravel()[idx], bounds=(0, None),
+                      reduced=(4, 4))
+    assert not w and res.converged and res.check["residual"] <= 1.0, w
+    assert np.sum(res.x[X.sum(1) == 0]) < 1e-11
+    assert _close(res.x.sum(1), X.sum(1), 1e-8)
+
+def test_reduced_check_policy():
+    # totals that disagree: no warning, settled at the least-squares fit
+    # (warned with converged False at the optimum of the full model)
+    rng = np.random.default_rng(13011)
+    m, p = rng.integers(6, 10, size=2)
+    X   = rng.uniform(0, 10, size=(m, p))
+    idx = np.sort(np.random.default_rng(1).choice(m * p, 8, replace=False))
+    kw  = dict(b_row=X.sum(1), b_val=X.ravel()[idx], M=np.eye(m * p)[idx],
+               b_col=X.sum(0) * (1 + 1e-3 * rng.standard_normal(p)),
+               bounds=(0, None))
+    res, w = _reduced(reduced=(4, 4), **kw)
+    assert not w and res.converged and res.check["residual"] > 1.0, w
+    ls  = lambda x: _ls_residual(x, kw["b_row"], kw["b_col"], kw["M"],
+                                 kw["b_val"])
+    assert abs(ls(res.x) - ls(tmp(**kw).x)) < 1e-7
+    # a known value that conflicts with totals that agree: warned
+    res, w = _reduced(b_row=[2.0] * 3, b_col=[2.0] * 3, M=np.eye(9)[[0]],
+                      b_val=[3.0], bounds=(0, None), reduced=(3, 3))
+    assert res.converged and len(w) == 1 and "unmet" in w[0], w
+    assert res.check["residual"] > 1.0
+    # the full model has no sweeps
+    assert tmp(b_row=[2.0] * 3, b_col=[2.0] * 3).converged is None
+
+def test_reduced_converged_after_replacement():
+    # converged was True with the cells of a block replaced by NaN (its
+    # fit did not converge in the last sweep)
+    calls = []
+    fail  = _step1_fails(lambda: calls.append(1) or len(calls) % 4 == 2)
+    X     = _table(71, 8, 8)
+    kw    = dict(b_row=X.sum(1), b_col=X.sum(0), bounds=(0, None),
+                 reduced=(5, 5))
+    for rv in (np.nan, None):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = _patched(clsp.solver, "_bvls", fail,
+                           lambda: tmp(replace_value=rv, **kw))
+        assert not any("sweep_limit" in str(v.message) for v in w)
+        assert res.check["change"] <= 1.0 and res.converged is False
+        if rv is None:                                 # kept, not replaced
+            assert not res.replaced.any()
+            assert np.isfinite(res.check["residual"])
+        else:
+            assert res.replaced.any() and np.isnan(res.check["residual"])
+    res = tmp(**kw)
+    assert res.converged and not res.replaced.any()
 
 # Plain-script runner
 if __name__ == "__main__":

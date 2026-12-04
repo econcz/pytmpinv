@@ -81,6 +81,21 @@ class TMPinvResult:
     sweeps : int or None
         Number of block sweeps in the reduced model (None in the full
         model).
+
+    converged : bool or None
+        Reduced model: True if the sweeps settled (their stopping rule was
+        met within `sweep_limit` sweeps), every block fit of the last
+        sweep converged and no cell was replaced (`replaced`); None in the
+        full model. The totals and known values are not part of it (see
+        `check`): an inconsistent table also converges.
+
+    check : dict or None
+        Reduced model: "change", the stopping criterion of the last sweep
+        (the largest change of a cell in units of its tolerance, times
+        q/(1 - q) of a slow contraction; ≤ 1: settled), and "residual",
+        the largest residual of a total or known value of `x` in units of
+        its tolerance (≤ 1: met; nan if a cell was replaced); None in the
+        full model.
     """
     def __init__(
         self,
@@ -89,12 +104,14 @@ class TMPinvResult:
         x: np.ndarray,
         replaced: np.ndarray | None = None,
     ):
-        self.full     = full
-        self.model    = model
-        self.x        = x
-        self.replaced = (np.zeros(np.shape(x), dtype=bool) if replaced is None
-                         else replaced)
-        self.sweeps   = None
+        self.full      = full
+        self.model     = model
+        self.x         = x
+        self.replaced  = (np.zeros(np.shape(x), dtype=bool) if replaced is None
+                          else replaced)
+        self.sweeps    = None
+        self.converged = None
+        self.check     = None
 
     def summarize(self, i: int | None = None, display: bool = False):
         """
@@ -215,9 +232,13 @@ def TMPinvSolve(
     sweep_limit : int, default = 100
         Maximum number of block sweeps in the reduced model, a positive
         whole number (else a TMPinvInputError); ignored in the full model.
-        The sweeps stop when the largest change of a cell is below
-        `tolerance` (of CLSP) times max |x| (`tolerance` for a zero
-        table); otherwise, a RuntimeWarning is issued.
+        The sweeps stop when the change of every cell is at most
+        `tolerance` (of CLSP) times its scale, the larger of |x_ij| and
+        the terms of its smallest row, column or known value (e.g. |b_i|
+        + Σ_j |x_ij|), plus a rounding floor 30·eps·max(‖b‖₂, max |x|),
+        and, while the sweeps contract steadily by a factor q ≥ 0.5, when
+        the change times q/(1 - q) is; otherwise, a RuntimeWarning that
+        reports both is issued (TMPinvResult.converged, .check).
 
     Returns
     -------
@@ -233,7 +254,24 @@ def TMPinvSolve(
       blocks, and its known values and bounds are those of its cells.
       The sweeps start from the minimum-norm table of the totals, with
       the known values inserted (the mean of repeated cells) and clipped
-      to the bounds.
+      to the bounds. While three sweeps contract steadily by a factor q
+      (0.5 ≤ q < 1), the table is extrapolated along the last sweep by
+      q/(1 - q) (clipped to the bounds); the extrapolation is undone if
+      the next sweep changes the table more than the last one did, and
+      the sweep from it does not stop the sweeps.
+    - Check: when the sweeps stop, every total and known value of the
+      full table is compared with its tolerance, sqrt(`tolerance`) times
+      its terms (as the row check of CLSP) plus 4 times the tolerances
+      of the stopping rule of its cells. If one is unmet while the row
+      and column totals agree (their sums differ by at most the smallest
+      tolerance of a total), a RuntimeWarning is issued: known values or
+      bounds that conflict with the totals, or sweeps that stopped far
+      from the fit. Totals that disagree cannot be met by any table;
+      their least-squares fit is not warned about (TMPinvResult.check).
+      `converged` and `check` describe the returned table, after the
+      symmetrization (which can miss a known value whose mirror cell
+      differs, as in the full model; the warning concerns the table of
+      the sweeps) and after `replace_value` in `tmpinv()`.
     - Convergence: with r = 1, and if every block keeps the nonzero
       singular directions needed for its least-squares update (rcond is
       applied to each block separately; the default cutoff removes only
@@ -403,6 +441,10 @@ def TMPinvSolve(
                           np.maximum(n_obs, 1),
                           np.nan)
         r_obs, c_obs = np.divmod(cells, p)
+        # (f_b) Size of the totals and known values, for the rounding floor
+        # of the stopping rule and of the check
+        f_b          = _norm(np.concatenate([b_row.ravel(), b_col.ravel(),
+                                             vals]))
 
         if S is not None and np.size(S) > 0:
             warnings.warn("User-provided S is ignored in the reduced model.",
@@ -429,6 +471,11 @@ def TMPinvSolve(
                   for p_start in range(0, p, p_subset)]
 
         # (x) Block-coordinate (Gauss–Seidel) sweeps on the full problem
+        steps = []                                     # changes since a jump
+        keep  = None                                   # (x, change) before
+        q_s   = (np.nan, 0)                            # last steady q, sweep
+        wait  = 0                                      # no jump before it
+        done  = False                                  # the rule was met
         for n_sweep in range(1, 1 + int(sweep_limit)):
             x_prev       = x.copy()
             result.model = []
@@ -469,19 +516,80 @@ def TMPinvSolve(
                 x[m_start:m_end, p_start:p_end] = tmp.x
                 result.replaced[m_start:m_end, p_start:p_end] = (
                     tmp.status["step1"].startswith("not converged"))
-            change = np.max(np.abs(x - x_prev))
-            # relative to max |x|, without an absolute floor (with
-            # tol·max(1, max|x|), a table in units of 1e-9 stopped after one
-            # sweep); an all-zero table stops at once
-            x_max  = np.max(np.abs(x))
-            if change < tol * (x_max if x_max > 0.0 else 1.0):
+            # every cell within tol of its own scale (normwise, tol·max |x|
+            # stopped a 4 × 4 table with a cell of 1e8 and a known unit
+            # diagonal after 22 sweeps at 0.40 on the diagonal, while the
+            # unit cells still moved by 0.3 per sweep), in units of its
+            # tolerance (≤ 1: settled); an all-zero table stops at once
+            t_x    = tol * _scale(x, b_row, b_col, cells, vals)
+            fl_x   = _floor(x, f_b)
+            change = _ratio(np.abs(x - x_prev), t_x, fl_x)
+            # a pending extrapolation (below) is kept if the sweep from it
+            # changed the table less than the sweep before it; otherwise
+            # the table before it is restored (early sweeps are not yet in
+            # their asymptotic contraction) and no extrapolation follows
+            # for 10 sweeps; a kept one does not end the sweeps (a sweep
+            # from it can barely move a cell that the next sweep moves 60
+            # times as much: a zero row stopped at 35 times its tolerance)
+            jumped = keep is not None
+            if keep:
+                if change > keep[1]:
+                    x, change, steps = keep[0], keep[1], []
+                    keep, wait       = None, n_sweep + 10
+                    continue
+                keep, steps = None, []
+            # (q) A steady contraction of the last three sweeps: with q
+            # close to 1, a change within tolerance can leave an error of
+            # change·q/(1 - q) (on a table of 1e9 next to small cells,
+            # q = 0.97 stopped 20 times the tolerance away from the fit),
+            # so that the rule asks for that estimate; the last steady q
+            # counts for 10 sweeps (the ratios of a slow contraction
+            # fluctuate, and an extrapolation restarts the steps)
+            steps = (steps + [x - x_prev])[-3:]
+            q     = _contraction(steps, t_x + fl_x)
+            q_s   = (q, n_sweep) if q == q else q_s
+            q_e   = q_s[0] if n_sweep - q_s[1] < 10 else np.nan
+            f_q   = max(1.0, q_e / (1.0 - q_e)) if q_e == q_e else 1.0
+            if change * f_q <= 1.0 and not jumped:
+                done = True
                 break
+            # (x) Extrapolation of the steady contraction: the error decays
+            # as q^k along the last step, and x + q/(1 - q)·(x - x_prev),
+            # clipped to the bounds, skips its tail; the next sweep starts
+            # from it, and the one after it decides convergence
+            if q == q and n_sweep >= wait and n_sweep + 1 < sweep_limit:
+                keep = (x.copy(), change)
+                x    = np.clip(x + q / (1.0 - q) * steps[-1], x_lb, x_ub)
         else:
+            # with the factor of a slow contraction (a change of 0.27 times
+            # its tolerance alone read as settled)
+            slow = (f"; times q/(1 - q) = {f_q:.3g} of a slow contraction, "
+                    f"{change * f_q:.3e}" if f_q > 1.0 else "")
             warnings.warn(f"Reduced model: the block sweeps did not converge "
-                          f"in {n_sweep} sweeps (max change {change:.3e}); "
+                          f"in {n_sweep} sweeps (largest change of a cell "
+                          f"{change:.3e} times its tolerance{slow}); "
                           f"increase sweep_limit.", RuntimeWarning)
-        result.x      = x
-        result.sweeps = n_sweep
+        # (check) Every total and known value of the full table; a settled
+        # sweep can still be far from the fit if the sweeps contract slowly
+        # or if known values or bounds conflict with the totals. Totals
+        # that disagree cannot be met by any table (their least-squares
+        # fit misses them, as in the full model), so that they are only
+        # reported in result.check
+        resid, agree = _check(x, b_row, b_col, cells, vals, tol, f_b)
+        if done and agree and resid > 1.0:
+            warnings.warn(f"Reduced model: after {n_sweep} sweeps, a total "
+                          f"or known value of the table is unmet by "
+                          f"{resid:.3e} times its tolerance, although the "
+                          f"row and column totals agree (known values or "
+                          f"bounds that conflict with the totals, or "
+                          f"sweeps that stopped far from the fit); compare "
+                          f"with the full model.", RuntimeWarning)
+        result.x         = x
+        result.sweeps    = n_sweep
+        # the sweeps settled and every block fit of the last sweep
+        # converged (tmpinv() also sets False if it replaces a cell)
+        result.converged = bool(done and not result.replaced.any())
+        result.check     = {"change": float(change * f_q), "residual": resid}
 
     # (x) Symmetrize after the fit (result.x only, not result.model)
     if symmetric:
@@ -489,6 +597,12 @@ def TMPinvSolve(
             raise TMPinvInputError("symmetric=True requires a square matrix "
                                    "(m == p).")
         result.x = float(0.5) * (result.x + result.x.T)
+        # the residual of the returned table (the warning above concerns
+        # the sweeps: the symmetrization can miss a known value whose
+        # mirror cell differs, as in the full model)
+        if not result.full:
+            result.check["residual"] = _check(result.x, b_row, b_col, cells,
+                                              vals, tol, f_b)[0]
 
     return result
 
@@ -546,7 +660,24 @@ def tmpinv(
     -------
     TMPinvResult
         An object containing the fitted CLSP model(s), the solution
-        matrix `x` and the mask `replaced`.
+        matrix `x` and the mask `replaced`; in the reduced model also
+        `sweeps`, `converged` and `check`.
+
+    Notes
+    -----
+    - Reduced model: the sweeps stop when the change of every cell is
+      within `tolerance` of its own scale plus a rounding floor (and
+      within it times q/(1 - q) while they contract slowly by a factor
+      q), not of the largest cell; a RuntimeWarning is issued at
+      `sweep_limit` (default 100). `converged` is True if the sweeps
+      settled, every block fit of the last sweep converged and no cell
+      was replaced.
+    - The totals and known values are then checked (`check`). A
+      RuntimeWarning is issued if one is unmet while the row and column
+      totals agree (known values or bounds that conflict with the
+      totals, or sweeps that stopped far from the fit); totals that
+      disagree are fitted by least squares, as in the full model, without
+      a warning. See TMPinvSolve() for the details.
 
     Examples
     --------
@@ -598,6 +729,10 @@ def tmpinv(
         raise TMPinvInputError("bounds must be None, a (low, high) pair, or "
                                "a sequence of (low, high) pairs.")
     try:                                               # unbounded side: None
+        # float() drops the imaginary part of a NumPy complex scalar with
+        # a ComplexWarning (only a Python complex raises a TypeError)
+        if any(np.iscomplexobj(v) for lh in bounds for v in lh):
+            raise TMPinvInputError("bounds must be real, not complex.")
         bounds = [(None if l is None or np.isnan(l) or l == -np.inf
                         else float(l),
                    None if h is None or np.isnan(h) or h == np.inf
@@ -663,8 +798,137 @@ def tmpinv(
         result.x = result.x.copy()
         result.x[replaced] = replace_value
     result.replaced = replaced
+    # a replaced cell is not a settled one (converged=True with 9 cells of
+    # NaN, as a block fit of the last sweep did not converge)
+    if not result.full and replaced.any():
+        result.converged         = False
+        result.check["residual"] = np.nan
 
     return result
+
+def _norm(v):
+    """
+    Return ‖v‖₂, scaled by max |v| (np.linalg.norm overflowed to inf for
+    entries above 1.3e154 and underflowed to 0 below 1e-154); 0 for an
+    empty or all-zero `v`.
+    """
+    s = np.max(np.abs(v), initial=0.0)
+    return float(s * np.linalg.norm(v / s)) if s > 0.0 else 0.0
+
+def _terms(x, b_row, b_col, cells, vals):
+    """
+    Return the terms |b_k| + Σ |x_ij| of the row totals, the column totals
+    and the known values (flat cells `cells`, values `vals`) of `x`.
+    """
+    a = np.abs(x)
+    return (np.abs(b_row.ravel()) + a.sum(axis=1),
+            np.abs(b_col.ravel()) + a.sum(axis=0),
+            np.abs(vals) + a.ravel()[cells])
+
+def _residuals(x, b_row, b_col, cells, vals):
+    """
+    Return the residuals of the row totals, the column totals and the
+    known values of `x`.
+    """
+    return (x.sum(axis=1) - b_row.ravel(), x.sum(axis=0) - b_col.ravel(),
+            x.ravel()[cells] - vals)
+
+def _scale(x, b_row, b_col, cells, vals):
+    """
+    Return the scale of each cell for the stopping rule of the sweeps:
+    max(|x_ij|, the smallest terms of its row, column and known values).
+
+    A cell enters its row, its column and its known values; a change
+    within tolerance of the smallest of them meets each of them to its
+    own scale (a cell of 1e-3 in a row of 1 is held to 1, a cell of 1 in
+    a row of 1 next to a row of 1e8 is held to 1, not to 1e8). Cells
+    that tend to 0 keep the scale of their row or column.
+    """
+    m, p                = x.shape
+    t_row, t_col, t_val = _terms(x, b_row, b_col, cells, vals)
+    s                   = np.minimum(t_row[:, None], t_col[None, :])
+    if cells.size:                                     # repeated: smallest
+        s_val = np.full(m * p, np.inf)
+        np.minimum.at(s_val, cells, t_val)
+        s     = np.minimum(s, s_val.reshape(m, p))
+    return np.maximum(np.abs(x), s)
+
+def _floor(x, f_b):
+    """
+    Return the rounding floor 30·eps·max(‖b‖₂, max |x|) of the sweeps.
+
+    The block fits round the totals minus the other blocks and their own
+    rows at the scale of the largest of them, and the rounding error of a
+    cell of 1e8 reaches the small cells of its rows and columns through
+    the next block fits; 30·eps·f is the floor of the row check of CLSP.
+    It scales with the units (a table in units of 1e-9 does not stop
+    after one sweep), and is 0 for an all-zero table.
+    """
+    return 30.0 * np.finfo(float).eps * max(f_b, np.max(np.abs(x),
+                                                        initial=0.0))
+
+def _ratio(d, t, fl):
+    """
+    Return max d_k / (t_k + fl), the largest change or residual `d` in
+    units of its tolerance `t` + `fl` (0 for none, inf for a nonzero d
+    with a zero tolerance).
+    """
+    tol = t + fl
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = np.where(tol > 0.0, d / np.where(tol > 0.0, tol, 1.0),
+                     np.where(d > 0.0, np.inf, 0.0))
+    return float(np.max(r, initial=0.0))
+
+def _contraction(steps, t):
+    """
+    Return the factor q by which the last three steps of the sweeps (a
+    list of arrays) contract, or nan if they do not contract steadily.
+
+    Each step is measured by the root mean square of its cells in units
+    of their tolerances `t` (of the last sweep, so that a cell that tends
+    to 0 does not shrink its own unit); q is steady if 0.5 ≤ q < 1 and
+    the two ratios differ by at most 0.25·(1 - q), which bounds the error
+    of q/(1 - q) by about a quarter.
+    """
+    if len(steps) < 3:
+        return np.nan
+    c = [np.sqrt(np.mean(np.square(np.where(t > 0.0, d / np.where(
+         t > 0.0, t, 1.0), 0.0)))) for d in steps]
+    if c[0] <= 0.0 or c[1] <= 0.0:
+        return np.nan
+    q, q_1 = c[2] / c[1], c[1] / c[0]
+    return (q if 0.5 <= q < 1.0 and abs(q - q_1) <= 0.25 * (1.0 - q)
+            else np.nan)
+
+def _check(x, b_row, b_col, cells, vals, tol, f_b):
+    """
+    Return the largest residual of a total or known value of `x` in units
+    of its tolerance (≤ 1: met; nan for a cell of NaN) and whether the
+    row and column totals agree.
+
+    The tolerance of an equation is sqrt(tol)·(its terms), as the row
+    check of CLSP, plus 4 times the tolerances of the stopping rule of
+    its cells, 4·Σ (tol·s_ij + floor): a settled cell lies within about
+    one of them of the fit, or within q/(1 - q) ≤ 4 of them if its own
+    contraction q ≤ 0.8 is slower than the one measured (with
+    sqrt(tol)·(terms) + floor alone, a zero row of cells ≥ 0, whose
+    terms are about 0, gave a false warning on 6 of 20 consistent
+    tables; with 1·Σ, the largest ratio on 401 settled consistent
+    tables was 1.6). The totals agree if their sums differ by at most
+    the smallest tolerance of a total: the least-squares fit then misses
+    no total by more than that difference (if the bounds and known
+    values admit a table that meets all totals but one).
+    """
+    t_row, t_col, t_val = _terms(x, b_row, b_col, cells, vals)
+    t_x   = 4.0 * (tol * _scale(x, b_row, b_col, cells, vals) +
+                   _floor(x, f_b))
+    tol_k = np.concatenate([np.sqrt(tol) * t_row + t_x.sum(axis=1),
+                            np.sqrt(tol) * t_col + t_x.sum(axis=0),
+                            np.sqrt(tol) * t_val + t_x.ravel()[cells]])
+    e     = np.abs(np.concatenate(_residuals(x, b_row, b_col, cells, vals)))
+    agree = (abs(b_row.sum() - b_col.sum()) <=
+             np.min(tol_k[:b_row.size + b_col.size]))
+    return (np.nan if np.isnan(e).any() else _ratio(e, tol_k, 0.0)), agree
 
 def _numeric(x, name):
     """
