@@ -3,6 +3,24 @@
 All notable changes to this project are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Earlier versions are listed as published on PyPI, with their release dates; changes made between two releases are listed under the later one.
 
 
+## [5.1.0] – 2026-12-04
+
+### Added
+
+- Reduced model: `TMPinvResult.converged`, *True* if the sweeps met their stopping rule within `sweep_limit`, every block fit of the last sweep converged and no cell was replaced, and `TMPinvResult.check`, with `"change"` (the stopping criterion of the last sweep) and `"residual"` (the largest residual of a total or known value of `x`), each in units of its tolerance; *None* in the full model.
+
+### Changed
+
+- Requires pyclsp ≥ 5.1.0 (componentwise tolerances, connected blocks, range-safe norms; see its changelog).
+- Reduced model: the *RuntimeWarning* at `sweep_limit` reports the largest change of a cell in units of its tolerance (and times q/(1 − q) of a slow contraction) instead of the absolute change.
+- Documentation: the Lasso table (α = 0) of README Example 3 is one of many tables with the same, smallest L1 distance to the anchor (also attained by the Elastic Net and Ridge tables), and the solver returns one of them; the README now says so, and prints the table that pyclsp returns after its unreleased Step 2 changes, instead of suggesting that α = 0 selects a different fit. Found in an external review.
+
+### Fixed
+
+- Reduced model: the sweeps stopped when the largest change of a cell was below `tolerance`·max|x|, a tolerance of the largest cell, so that small cells next to large ones could stop far from the fit, *'converged'* and without a warning: the 4 × 4 table diag(10⁸, 1, 1, 1) with its diagonal known and `reduced=(3, 3)` stopped after 22 sweeps at 0.40 on the diagonal instead of 1 (in every unit, with or without an upper bound; with `tolerance=1e-12`, after 45 sweeps at 0.99984). The sweeps now stop when the change of every cell is at most `tolerance` times its own scale (the larger of |x_ij| and the terms |b_k| + Σ|x| of its smallest row, column or known value) plus a rounding floor 30·eps·max(‖b‖₂, max|x|), and, while they contract steadily by a factor q (0.5 ≤ q < 1), when the change times q/(1 − q), the distance it can leave to the fit, is; such a contraction is extrapolated along the last sweep by q/(1 − q) (clipped to the bounds, undone if the next sweep moves the table more). The table above is now met to 4.5·10⁻⁸ after 27 sweeps, and README Example 4 takes 11 sweeps instead of 31 (known values met to 3.8·10⁻¹⁰ instead of 6.7·10⁻⁸). On 654 reduced-model fits (random tables with mixed magnitudes, units, signs, bounds, repeated known cells and inconsistent totals), the fits whose totals or known values differ from those of the full model by more than 100 times `tolerance` times their terms without a warning fell from 278 to 2 (both with `converged` *False*). Found in an external review.
+- Reduced model: when the sweeps stop, every total and known value of the table is checked against sqrt(`tolerance`) times its terms plus 4 times the tolerances of its cells; if one is unmet while the row and column totals agree (their sums differ by at most the smallest tolerance of a total), a *RuntimeWarning* is issued (known values or bounds that conflict with the totals, or sweeps that stopped far from the fit). Totals that disagree cannot be met by any table and are fitted by least squares, as in the full model, without a warning. On the 654 fits above, the check warned on no fit that matched the full model and whose data were consistent.
+- A NumPy complex number in a `bounds` pair (e.g. `[(0, np.complex128(2 + 7j))]`) was made real with a *ComplexWarning*; it now raises a *TMPinvInputError* ("bounds must be real, not complex."). Found in an external review.
+
 ## [5.0.1] – 2026-12-02
 
 Version 5.0.1 fixes the defects found in an external review of version 5.0.0.
