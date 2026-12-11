@@ -3,6 +3,13 @@
 All notable changes to this project are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Earlier versions are listed as published on PyPI, with their release dates; changes made between two releases are listed under the later one.
 
 
+## [5.1.2] – 2026-12-11
+
+### Documentation
+
+- The README and the package docstring name the implementations in R (rtmpinv), Julia (TMPinv.jl), MATLAB (mtmpinv, mtmpinvl2) and Stata (tmpinv, tmpinvl2), as their documentation names this package. The code is unchanged.
+
+
 ## [5.1.0] – 2026-12-04
 
 ### Added

@@ -8,6 +8,8 @@ Large tables can be estimated block by block (reduced models), and all calculati
 
 The method is described in Bolotov (2025), see [Bibliography](#bibliography). Release notes are in [CHANGELOG.md](https://github.com/econcz/pytmpinv/blob/main/CHANGELOG.md).
 
+The same estimator is available in R ([rtmpinv](https://cran.r-project.org/package=rtmpinv) 3.1.0, which implements the methodology of pytmpinv 5.1.0), Julia ([TMPinv.jl](https://github.com/econcz/TMPinv.jl) 1.0.0, a port of rtmpinv), MATLAB ([mtmpinv](https://github.com/econcz/mtmpinv) 1.1.2, which needs the Optimization Toolbox only for α < 1, and [mtmpinvl2](https://github.com/econcz/mtmpinvl2) 1.1.2 for α = 1 without it) and Stata ([`tmpinv`](https://github.com/econcz/stata-tmpinv) 2.1.0, which calls pytmpinv, and [`tmpinvl2`](https://github.com/econcz/stata-tmpinvl2) 2.1.0, a Mata port for α = 1). They follow the same methodology, and their READMEs and help files contain similar examples with their output (examples with random data differ by the random-number generator).
+
 ## Contents
 
 - [Installation](#installation)

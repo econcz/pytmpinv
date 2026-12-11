@@ -1,5 +1,5 @@
 """
-Regression and acceptance tests for pytmpinv 5.1.0.
+Regression and acceptance tests for pytmpinv 5.1.2.
 
 The references are computed with numpy, scipy and pyclsp's CLSP only. Runs
 under pytest or as a plain script: `python tests/test_tmpinv.py`. With the
@@ -118,7 +118,7 @@ def test_imports_package_under_test():
     path = Path(tmpinv.__file__).resolve().parent
     assert (path != ROOT / "tmpinv") if INSTALLED else (path == ROOT /
                                                         "tmpinv")
-    assert tmpinv.__version__ == "5.1.0"
+    assert tmpinv.__version__ == "5.1.2"
     assert clsp.__version__.split(".")[0] == "5"
 
 # 1. Full model with known totals
